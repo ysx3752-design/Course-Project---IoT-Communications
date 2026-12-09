@@ -150,9 +150,9 @@ func (s *Store) Seed() error {
 	}
 
 	devices := []struct{ id, gw, name, proto, cap, state string }{
-		{"actuator_01", "gw_01", "模拟灯一", "ble", ctl, `{"1":{"power":false}}`},
-		{"actuator_02", "gw_01", "模拟灯二", "ble", ctl, `{"1":{"power":false}}`},
-		{"actuator_03", "gw_01", "模拟灯三", "ble", ctl, `{"1":{"power":false}}`},
+		{"actuator_01", "gw_01", "灯1", "ble", ctl, `{"1":{"power":false}}`},
+		{"actuator_02", "gw_01", "灯2", "ble", ctl, `{"1":{"power":false}}`},
+		{"actuator_03", "gw_01", "灯3", "ble", ctl, `{"1":{"power":false}}`},
 		{"sensor_01", "gw_01", "温度传感器一", "zigbee", sensor, `{"10":{"temperature":0}}`},
 		{"sensor_02", "gw_02", "温度传感器二", "zigbee", sensor, `{"10":{"temperature":0}}`},
 	}
