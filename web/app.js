@@ -4,8 +4,37 @@
 (function () {
   "use strict";
 
-  var API_BASE = location.origin + "/api/v1";
+  // 同源打开（后端托管）走相对路径；本地双击 file:// 打开时回落到线上后端
+  var REMOTE = "http://39.107.159.76:8000";
   var TOKEN = "tinygate-demo-token";
+
+  // 显式指定优先：?api=... 或 localStorage.tg.api
+  var OVERRIDE = (function () {
+    try {
+      var q = new URLSearchParams(location.search).get("api");
+      if (q) return q;
+    } catch (e) {}
+    try { return localStorage.getItem("tg.api"); } catch (e) { return null; }
+  })();
+
+  var API_BASE = OVERRIDE
+    ? OVERRIDE.replace(/\/$/, "")
+    : ((location.protocol === "http:" || location.protocol === "https:")
+        ? location.origin + "/api/v1"
+        : REMOTE + "/api/v1");
+
+  // 同源探测：本地用静态服务器打开时同源没有后端，自动回落到线上
+  function detect() {
+    if (OVERRIDE) return Promise.resolve();
+    if (location.protocol !== "http:" && location.protocol !== "https:") {
+      API_BASE = REMOTE + "/api/v1";
+      return Promise.resolve();
+    }
+    return fetch(location.origin + "/healthz", { cache: "no-store" })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (j) { if (!(j && j.status === "ok")) API_BASE = REMOTE + "/api/v1"; })
+      .catch(function () { API_BASE = REMOTE + "/api/v1"; });
+  }
 
   var TERMINAL = ["succeeded", "failed", "expired"];
   var RANK = { queued: 1, dispatched: 2, accepted: 3, succeeded: 4, failed: 5, expired: 5 };
@@ -281,7 +310,7 @@
     function connect() {
       clearTimers();
       setStatus("connecting");
-      var url = (location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/api/v1/ws";
+      var url = API_BASE.replace(/^http/, "ws").replace(/\/$/, "") + "/ws";
       try { sock = new WebSocket(url); } catch (e) { schedule(); return; }
 
       sock.onopen = function () {
@@ -619,12 +648,14 @@
 
   /* ---------------- 启动 ---------------- */
 
-  renderAll();
-  renderWs();
-  loadSnapshot().catch(function (e) {
-    toast("连接失败：" + (e.code || "") + " " + (e.message || ""), true);
+  detect().then(function () {
+    renderAll();
+    renderWs();
+    loadSnapshot().catch(function (e) {
+      toast("连接失败：" + (e.code || "") + " " + (e.message || ""), true);
+    });
+    ws.start();
   });
-  ws.start();
 
   // 推送不可靠时的兜底同步
   setInterval(function () {
