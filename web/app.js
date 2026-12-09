@@ -754,12 +754,11 @@
       '<section class="card"><h3>设备信息 <span class="hint">来自 capabilities 声明</span></h3>' +
         '<div class="info">' + infoHtml + '</div></section>' +
       '<section class="card"><h3>实际状态 <span class="hint">设备反馈值</span></h3>' +
-        '<div class="state-grid">' + (states.join("") || '<div class="empty">暂无状态</div>') + '</div>' +
-        (kind.key === "sensor" ? '<p class="note">该设备仅上报数据，不支持下发控制</p>' : '') + '</section>' +
-      (kind.key === "actuator"
-        ? '<section class="card"><h3>命令记录 <span class="hint">受理 → 下发 → 接收 → 完成</span></h3>' +
-          (cmds || '<div class="empty">还没有命令，点上方开关下发一条</div>') + '</section>'
-        : '') +
+        '<div class="state-grid">' + (states.join("") || '<div class="empty">暂无状态</div>') + '</div></section>' +
+      '<section class="card"><h3>命令记录 <span class="hint">受理 → 下发 → 接收 → 完成</span></h3>' +
+        (cmds || (kind.key === "sensor"
+          ? '<div class="empty">传感器仅上报数据，不支持下发控制</div>'
+          : '<div class="empty">还没有命令，点上方开关下发一条</div>')) + '</section>' +
       '<section class="card"><h3>事件历史 <span class="hint">按接收时间倒序</span></h3>' +
         (events || '<div class="empty">暂无事件</div>') + '</section>';
   }
