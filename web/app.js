@@ -643,8 +643,11 @@
         text = "端点 " + e.data.endpoint + " · " + propLabel(e.data.property) + " = " + e.data.value;
       } else if (e.type === "device_presence") {
         text = e.data.online ? "设备上线" : "设备离线";
-      else if (e.type === "alarm") text = (e.data.code || "") + " " + (e.data.message || "");
-      else text = JSON.stringify(e.data);
+      } else if (e.type === "alarm") {
+        text = (e.data.code || "") + " " + (e.data.message || "");
+      } else {
+        text = JSON.stringify(e.data);
+      }
       return '<div class="ev">' +
         '<time>' + fmtTime(e.received_at_ms) + '</time>' +
         '<span class="type">' + esc(e.type) + '</span>' +
