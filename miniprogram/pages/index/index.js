@@ -25,11 +25,15 @@ Page({
   onLoad: function () {
     var that = this;
     this.unsub = store.subscribe(function () { that.render(); });
-    this.setData({ apiHost: require("../../utils/config").getApiBase().replace(/^https?:\/\//, "") });
+    var cfg = require("../../utils/config");
+    this.setData({
+      apiHost: cfg.useCloudRun() ? ("云托管内网 · " + cfg.CLOUDRUN_SERVICE) : cfg.getApiBase().replace(/^https?:\/\//, "")
+    });
     this.render();
     store.loadSnapshot().catch(function (e) {
-      that.setData({ errText: e.code || "加载失败" });
-      wx.showToast({ title: (e.code || "加载失败") + "：" + (e.message || ""), icon: "none" });
+      var msg = (e.code || "加载失败") + " · " + (e.message || "无详细信息");
+      that.setData({ errText: msg });
+      wx.showToast({ title: msg, icon: "none", duration: 4000 });
     });
   },
 

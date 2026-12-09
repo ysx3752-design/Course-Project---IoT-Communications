@@ -1,8 +1,14 @@
+var config = require("./utils/config");
 var store = require("./utils/store");
 var realtime = require("./utils/realtime");
 
 App({
   onLaunch: function () {
+    // 云托管内网调用必须先初始化
+    if (config.useCloudRun() && wx.cloud) {
+      wx.cloud.init({ env: config.getCloudRunEnv(), traceUser: false });
+    }
+
     var lastIds = "";
 
     // 网关列表变化后重新订阅（契约：每次 subscribe 替换原订阅）

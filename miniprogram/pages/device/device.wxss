@@ -35,6 +35,15 @@
   color: #0b7a3d;
 }
 
+/* 扩大点击热区（视觉尺寸不变） */
+.toggle-hit {
+  padding: 20rpx;
+  margin: -20rpx;
+}
+.hit-hover {
+  opacity: 0.75;
+}
+
 /* 自定义大开关 */
 .toggle {
   width: 120rpx;

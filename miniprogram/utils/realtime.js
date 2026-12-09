@@ -66,16 +66,32 @@ function startPing() {
   }, PING_MS);
 }
 
-function connect() {
-  clearTimers();
-  setStatus("connecting");
-
-  task = wx.connectSocket({
+// 正式环境走云托管内网：不需要域名，也不受「服务器域名」限制
+function openSocket() {
+  if (config.useCloudRun() && wx.cloud && wx.cloud.connectContainer) {
+    return wx.cloud.connectContainer({
+      config: { env: config.getCloudRunEnv() },
+      service: config.CLOUDRUN_SERVICE,
+      path: config.API_PATH + "/ws",
+      fail: function () {
+        scheduleReconnect("无法建立连接");
+      }
+    });
+  }
+  // 调试回退：直连 ws:// 或 wss://
+  return wx.connectSocket({
     url: config.wsUrl(),
     fail: function () {
       scheduleReconnect("无法建立连接");
     }
   });
+}
+
+function connect() {
+  clearTimers();
+  setStatus("connecting");
+
+  task = openSocket();
 
   if (!task) return;
 

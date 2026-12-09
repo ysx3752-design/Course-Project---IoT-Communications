@@ -65,6 +65,8 @@ function applyDevice(snap) {
   if (i >= 0 && state.devices[i].state_revision >= snap.state_revision) return false;
   if (i >= 0) state.devices[i] = snap;
   else state.devices.push(snap);
+  reconcilePending(snap);
+  dropStalePending(snap);
   return true;
 }
 
@@ -76,7 +78,60 @@ function applyCommand(cmd) {
     if (RANK[cmd.status] < RANK[cur.status]) return false;          // 禁止倒退
   }
   state.commands[cmd.command_id] = cmd;
+  if (cmd.status === "failed" || cmd.status === "expired") {
+    clearPendingForCommand(cmd.command_id);
+  }
   return true;
+}
+
+/* ---------------- 乐观更新（待定值） ----------------
+ * 点击后立刻显示目标状态，但要一直保持到设备真实反馈等于目标值，
+ * 否则会在收到 202 时回落成旧值，出现「先亮后灭再亮」的跳动。
+ */
+
+function pendingKey(deviceId, endpoint, property) {
+  return deviceId + "|" + endpoint + "|" + property;
+}
+
+function pendingOf(deviceId, endpoint, property) {
+  return state.pending[pendingKey(deviceId, endpoint, property)] || null;
+}
+
+function clearPendingForCommand(commandId) {
+  var cleared = false;
+  Object.keys(state.pending).forEach(function (k) {
+    if (state.pending[k].commandId === commandId) {
+      delete state.pending[k];
+      cleared = true;
+    }
+  });
+  return cleared;
+}
+
+function dropStalePending(dev) {
+  Object.keys(state.pending).forEach(function (k) {
+    var p = state.pending[k];
+    if (p.deviceId !== dev.device_id) return;
+    var actual = dev.reported_state && dev.reported_state[p.ep]
+      ? dev.reported_state[p.ep][p.prop] : undefined;
+    if (actual === p.value) { delete state.pending[k]; return; }
+
+    var cmd = p.commandId ? state.commands[p.commandId] : null;
+    // 命令已终结，且设备在此之后上报过状态 → 以设备实际值为准
+    if (cmd && isTerminal(cmd.status) && dev.last_seen_at_ms && dev.last_seen_at_ms > cmd.updated_at_ms) {
+      delete state.pending[k];
+    }
+  });
+}
+
+function reconcilePending(dev) {
+  Object.keys(state.pending).forEach(function (k) {
+    var p = state.pending[k];
+    if (p.deviceId !== dev.device_id) return;
+    var actual = dev.reported_state && dev.reported_state[p.ep]
+      ? dev.reported_state[p.ep][p.prop] : undefined;
+    if (actual === p.value) delete state.pending[k];
+  });
 }
 
 /* ---------------- 加载 ---------------- */
@@ -100,6 +155,13 @@ function loadSnapshot() {
     emit();
     throw err;
   });
+}
+
+function refreshDevice(deviceId) {
+  return api.getDevice(deviceId).then(function (res) {
+    if (applyDevice(res.data)) emit();
+    return res.data;
+  }, function () {});
 }
 
 function loadEvents(deviceId) {
@@ -142,7 +204,11 @@ function watchCommand(id) {
     }).then(function () {
       var c = state.commands[id];
       if (c && isTerminal(c.status)) { delete pollTimers[id]; return; }
-      if (c && Date.now() > c.expires_at_ms + 3000) { delete pollTimers[id]; return; }
+      if (c && Date.now() > c.expires_at_ms + 3000) {
+        delete pollTimers[id];
+        if (clearPendingForCommand(id)) emit();
+        return;
+      }
       pollTimers[id] = setTimeout(tick, 2000);
     });
   }
@@ -151,8 +217,20 @@ function watchCommand(id) {
 }
 
 function sendPower(deviceId, endpoint, property, next) {
-  var key = deviceId + ":" + endpoint + ":" + property;
-  state.pending[key] = next;
+  var key = pendingKey(deviceId, endpoint, property);
+
+  // 已有命令在途，忽略重复点击
+  if (state.pending[key]) {
+    return Promise.reject({ code: "BUSY", message: "上一条命令还在执行" });
+  }
+
+  state.pending[key] = {
+    deviceId: deviceId,
+    ep: endpoint,
+    prop: property,
+    value: next,
+    commandId: null
+  };
   emit();
 
   // 契约：Idempotency-Key 必填，重试需复用同一个键
@@ -164,11 +242,22 @@ function sendPower(deviceId, endpoint, property, next) {
     params: { power: next },
     timeout_ms: 5000
   }, idemKey).then(function (res) {
-    applyCommand(res.data);
-    delete state.pending[key];
-    emit();
-    watchCommand(res.data.command_id);
-    return res.data;
+    var cmd = res.data;
+    var p = state.pending[key];
+    if (p) p.commandId = cmd.command_id;
+    if (applyCommand(cmd)) emit();
+    watchCommand(cmd.command_id);
+
+    setTimeout(function () {
+      var p2 = state.pending[key];
+      var cur = state.commands[cmd.command_id];
+      if (p2 && p2.commandId === cmd.command_id && (!cur || isTerminal(cur.status))) {
+        delete state.pending[key];
+        emit();
+      }
+    }, 8000);
+
+    return cmd;
   }, function (err) {
     delete state.pending[key];
     emit();
@@ -218,7 +307,9 @@ module.exports = {
   loadEvents: loadEvents,
   selectDevice: selectDevice,
   findDevice: findDevice,
+  refreshDevice: refreshDevice,
   sendPower: sendPower,
+  pendingOf: pendingOf,
   onNotification: onNotification,
   setWsStatus: setWsStatus,
   commandsOf: commandsOf,

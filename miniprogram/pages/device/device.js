@@ -41,8 +41,26 @@ Page({
     }
   },
 
+  onShow: function () {
+    this.syncNow();
+    var that = this;
+    if (this.syncTimer) clearInterval(this.syncTimer);
+    this.syncTimer = setInterval(function () { that.syncNow(); }, 8000);
+  },
+
+  onHide: function () {
+    if (this.syncTimer) { clearInterval(this.syncTimer); this.syncTimer = null; }
+  },
+
   onUnload: function () {
+    if (this.syncTimer) { clearInterval(this.syncTimer); this.syncTimer = null; }
     if (this.unsub) this.unsub();
+  },
+
+  // 用 HTTP 兜底：推送丢了也能把真实状态拉回来
+  syncNow: function () {
+    if (!this.deviceId) return;
+    store.refreshDevice(this.deviceId);
   },
 
   onPullDownRefresh: function () {
@@ -149,16 +167,25 @@ Page({
     if (target) {
       var actual = dev.reported_state && dev.reported_state[target.ep]
         ? dev.reported_state[target.ep][target.name] : false;
-      var pendingKey = dev.device_id + ":" + target.ep + ":" + target.name;
-      var pending = store.state.pending[pendingKey];
-      var shown = pending === undefined ? !!actual : !!pending;
-      this.ctrl = { ep: target.ep, name: target.name, on: shown, disabled: !dev.online };
+      var pending = store.pendingOf(dev.device_id, target.ep, target.name);
+      var shown = pending ? !!pending.value : !!actual;
+      var busy = !!pending || !dev.online;
+
+      // 文案区分「已下发」和「还在下发」，避免看起来一直卡住
+      var ptext = "下发中…";
+      if (pending && pending.commandId) {
+        var pc = store.state.commands[pending.commandId];
+        if (pc && pc.status === "succeeded") ptext = "已下发，等待设备确认";
+        else if (pc && (pc.status === "failed" || pc.status === "expired")) ptext = "执行失败，已回滚";
+      }
+
+      this.ctrl = { ep: target.ep, name: target.name, on: shown, disabled: busy };
       return {
         hasSwitch: true,
         on: shown,
-        disabled: !dev.online,
+        disabled: busy,
         label: target.name + " · 端点 " + target.ep,
-        stateText: !dev.online ? "设备离线" : (pending !== undefined ? "下发中…" : (shown ? "已开启" : "已关闭")),
+        stateText: !dev.online ? "设备离线" : (pending ? ptext : (shown ? "已开启" : "已关闭")),
         value: "",
         unit: ""
       };
@@ -181,10 +208,18 @@ Page({
   },
 
   onToggle: function () {
-    if (!this.ctrl || this.ctrl.disabled) return;
+    if (!this.ctrl) return;
+    if (this.ctrl.disabled) {
+      // 命令在途或设备离线，给出反馈而不是静默忽略
+      wx.showToast({ title: "命令执行中，请稍候", icon: "none", duration: 1200 });
+      return;
+    }
     var next = !this.ctrl.on;
     var that = this;
-    store.sendPower(this.deviceId, this.ctrl.ep, this.ctrl.name, next).catch(function (err) {
+    var that0 = this;
+    store.sendPower(this.deviceId, this.ctrl.ep, this.ctrl.name, next).then(function () {
+      setTimeout(function () { that0.syncNow(); }, 1500);
+    }).catch(function (err) {
       wx.showToast({
         title: (err.code || "失败") + "：" + (err.message || ""),
         icon: "none",

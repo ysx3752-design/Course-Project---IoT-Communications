@@ -22,10 +22,11 @@
           <text class="ctrl-state {{control.on ? 'on' : ''}}">{{control.stateText}}</text>
         </view>
 
-        <view wx:if="{{control.hasSwitch}}"
-              class="toggle {{control.on ? 'on' : ''}} {{control.disabled ? 'disabled' : ''}}"
-              bindtap="onToggle">
-          <view class="knob"></view>
+        <view wx:if="{{control.hasSwitch}}" class="toggle-hit" bindtap="onToggle"
+              hover-class="{{control.disabled ? 'none' : 'hit-hover'}}" hover-stay-time="80">
+          <view class="toggle {{control.on ? 'on' : ''}} {{control.disabled ? 'disabled' : ''}}">
+            <view class="knob"></view>
+          </view>
         </view>
 
         <view wx:else class="readout">
