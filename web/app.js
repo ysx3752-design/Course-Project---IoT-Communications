@@ -613,6 +613,17 @@
     });
   }
 
+  function showFileHint() {
+    var host = $("#detail");
+    if (!host) return;
+    host.innerHTML = '<div class="placeholder">' +
+      '<div class="placeholder-icon">!</div>' +
+      '<p>浏览器阻止了本地文件访问网络</p>' +
+      '<span>双击 <b>start.bat</b> 用本地服务打开，或直接访问在线版</span>' +
+      '<p style="margin-top:14px"><a class="btn primary" href="' + REMOTE + '/">打开在线版</a></p>' +
+      '</div>';
+  }
+
   /* ---------------- 提示 ---------------- */
 
   var toastTimer = null;
@@ -652,6 +663,7 @@
     renderAll();
     renderWs();
     loadSnapshot().catch(function (e) {
+      if (location.protocol === "file:") showFileHint();
       toast("连接失败：" + (e.code || "") + " " + (e.message || ""), true);
     });
     ws.start();
