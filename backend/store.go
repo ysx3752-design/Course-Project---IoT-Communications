@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 
@@ -339,6 +340,7 @@ func (s *Store) ApplyEvent(ev *Event) (*Device, error) {
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		// 契约：event_id 唯一入库；重复到达直接忽略
+		log.Printf("事件重复，已忽略 event_id=%s", ev.EventID)
 		return nil, nil
 	}
 
@@ -378,7 +380,10 @@ func (s *Store) ApplyEvent(ev *Event) (*Device, error) {
 			return nil, err
 		}
 		if n, _ := res.RowsAffected(); n == 0 {
-			return nil, nil // 乱序旧事件：已入库但不更新状态
+			// 乱序旧事件：已入库但不更新状态，记录以便排查
+			log.Printf("事件顺序落后，不更新状态 event_id=%s boot=%d seq=%d",
+				ev.EventID, ev.BootCounter, ev.Seq)
+			return nil, nil
 		}
 
 	case "device_presence":
