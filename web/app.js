@@ -65,6 +65,8 @@
     commands: {},
     events: [],
     selected: null,
+    rendered: null,
+    seenCmds: {},
     pending: {},       // dev|ep|prop -> { value, commandId }
     ws: "idle",
     error: ""
@@ -445,10 +447,22 @@
     Object.keys(state.commands).forEach(function (id) {
       if (!isTerminal(state.commands[id].status)) running += 1;
     });
-    $("#statGw").textContent = gwOn + " / " + state.gateways.length;
-    $("#statDev").textContent = devOn + " / " + state.devices.length;
-    $("#statCmd").textContent = running;
-    $("#statEvt").textContent = state.events.length;
+    setStat($("#statGw"), gwOn + " / " + state.gateways.length);
+    setStat($("#statDev"), devOn + " / " + state.devices.length);
+    setStat($("#statCmd"), String(running));
+    setStat($("#statEvt"), String(state.events.length));
+  }
+
+  // 数值变化时轻微弹一下，避免"数据悄悄变了"没人注意
+  function setStat(el, val) {
+    if (el.textContent === val) return;
+    var first = el.dataset.v === undefined;
+    el.dataset.v = val;
+    el.textContent = val;
+    if (first) return;
+    el.classList.remove("bump");
+    void el.offsetWidth;
+    el.classList.add("bump");
   }
 
   function renderGateways() {
@@ -572,11 +586,25 @@
     return out;
   }
 
+  function controlHtml(ctrl) {
+    if (ctrl.kind === "switch") {
+      return '<div class="control-text"><span class="control-label">' + esc(ctrl.label) + '</span>' +
+        '<span class="control-state' + (ctrl.on ? " on" : "") + '">' + esc(ctrl.stateText) + '</span></div>' +
+        '<button class="switch' + (ctrl.on ? " on" : "") + '" id="btnSwitch"' +
+        (ctrl.disabled ? " disabled" : "") + ' aria-label="切换电源"></button>';
+    }
+    return '<div class="control-text"><span class="control-label">' + esc(ctrl.label) + '</span></div>' +
+      '<div class="readout">' + esc(ctrl.value) + '<small>' + esc(ctrl.unit) + '</small></div>';
+  }
+
+  // 英雄区常驻：只有切换设备才重建，开关元素保留才能跑 CSS 过渡
   function renderDetail() {
     var host = $("#detail");
     var dev = state.selected ? findDevice(state.selected) : null;
 
     if (!dev) {
+      state.rendered = null;
+      host.classList.remove("enter");
       host.innerHTML = '<div class="placeholder" id="placeholder">' +
         '<div class="placeholder-icon">⌁</div>' +
         '<p>从左侧选择一台设备</p>' +
@@ -584,15 +612,75 @@
       return;
     }
 
-    var ctrl = buildControl(dev);
-    var controlHtml = ctrl.kind === "switch"
-      ? '<div class="control-text"><span class="control-label">' + esc(ctrl.label) + '</span>' +
-        '<span class="control-state' + (ctrl.on ? " on" : "") + '">' + esc(ctrl.stateText) + '</span></div>' +
-        '<button class="switch' + (ctrl.on ? " on" : "") + '" id="btnSwitch"' +
-        (ctrl.disabled ? " disabled" : "") + ' aria-label="切换电源"></button>'
-      : '<div class="control-text"><span class="control-label">' + esc(ctrl.label) + '</span></div>' +
-        '<div class="readout">' + esc(ctrl.value) + '<small>' + esc(ctrl.unit) + '</small></div>';
+    if (state.rendered !== dev.device_id) {
+      host.innerHTML =
+        '<section class="card hero">' +
+          '<button class="back" id="btnBack" type="button">← 返回</button>' +
+          '<div class="hero-main">' +
+            '<div class="hero-title"><h2 id="heroName"></h2><span class="badge" id="heroBadge"></span></div>' +
+            '<p class="hero-meta" id="heroMeta"></p>' +
+            '<p class="hero-sub" id="heroSub"></p>' +
+          '</div>' +
+          '<div class="control" id="heroControl"></div>' +
+        '</section>' +
+        '<div id="detailRest"></div>';
+      state.rendered = dev.device_id;
 
+      $("#btnBack").addEventListener("click", function () {
+        document.body.classList.remove("viewing");
+        state.selected = null;
+        renderAll();
+      });
+
+      // 事件委托：开关重建后仍然有效
+      $("#heroControl").addEventListener("click", function (e) {
+        if (!e.target.closest("#btnSwitch")) return;
+        var d = findDevice(state.selected);
+        if (!d) return;
+        var c = buildControl(d);
+        if (c.kind !== "switch" || c.disabled) return;
+        sendCommand(d.device_id, c.ep, c.name, !c.on);
+      });
+
+      host.classList.remove("enter");
+      void host.offsetWidth;
+      host.classList.add("enter");
+    }
+
+    updateHero(dev);
+    renderRest(dev);
+  }
+
+  function updateHero(dev) {
+    $("#heroName").textContent = dev.name;
+    var badge = $("#heroBadge");
+    badge.textContent = dev.online ? "在线" : "离线";
+    badge.className = "badge " + (dev.online ? "on" : "off");
+    $("#heroMeta").textContent = dev.device_id + " · " + dev.gateway_id + " · " + protoLabel(dev.protocol);
+    $("#heroSub").textContent = "最近活动 " + fmtAgo(dev.last_seen_at_ms);
+
+    var ctrl = buildControl(dev);
+    var box = $("#heroControl");
+    var sameKind = box.dataset.kind === ctrl.kind;
+
+    if (sameKind && ctrl.kind === "switch") {
+      var sw = $("#btnSwitch");
+      sw.classList.toggle("on", ctrl.on);
+      sw.disabled = ctrl.disabled;
+      box.querySelector(".control-label").textContent = ctrl.label;
+      var st = box.querySelector(".control-state");
+      st.textContent = ctrl.stateText;
+      st.classList.toggle("on", ctrl.on);
+    } else if (sameKind && ctrl.kind === "readout") {
+      box.querySelector(".control-label").textContent = ctrl.label;
+      box.querySelector(".readout").innerHTML = esc(ctrl.value) + "<small>" + esc(ctrl.unit) + "</small>";
+    } else {
+      box.innerHTML = controlHtml(ctrl);
+      box.dataset.kind = ctrl.kind;
+    }
+  }
+
+  function renderRest(dev) {
     var kind = kindOf(dev);
     var infoHtml = [
       ["设备类型", kind.label],
@@ -619,23 +707,29 @@
       });
     });
 
-    var cmds = Object.keys(state.commands).map(function (id) { return state.commands[id]; })
+    var list = Object.keys(state.commands).map(function (id) { return state.commands[id]; })
       .filter(function (c) { return c.device_id === dev.device_id; })
       .sort(function (a, b) { return b.updated_at_ms - a.updated_at_ms; })
-      .slice(0, 6)
-      .map(function (c) {
-        var dead = c.status === "failed" || c.status === "expired";
-        var cls = c.status === "succeeded" ? "ok" : (dead ? "bad" : "run");
-        return '<div class="cmd">' +
-          '<div class="cmd-head"><span class="cmd-id">' + esc(c.command_id) + '</span>' +
-          '<span class="st ' + cls + '">' + esc(STATUS_TEXT[c.status] || c.status) + '</span></div>' +
-          '<div class="cmd-body">' + esc(c.action) + ' · endpoint ' + esc(c.endpoint) + ' · power=' + esc(c.params.power) + '</div>' +
-          '<div class="flow">' + flowOf(c).map(function (f) {
-            return '<span class="step ' + f.cls + '">' + esc(f.name) + '</span>';
-          }).join("") + '</div>' +
-          (c.error && c.error.code ? '<div class="cmd-err">' + esc(c.error.code) + " " + esc(c.error.message || "") + '</div>' : "") +
-          '</div>';
-      }).join("");
+      .slice(0, 6);
+
+    if (!state.seenCmds) state.seenCmds = {};
+    var freshId = list.length && !state.seenCmds[list[0].command_id] ? list[0].command_id : null;
+    list.forEach(function (c) { state.seenCmds[c.command_id] = 1; });
+
+    var cmds = list.map(function (c) {
+      var dead = c.status === "failed" || c.status === "expired";
+      var cls = c.status === "succeeded" ? "ok" : (dead ? "bad" : "run");
+      return '<div class="cmd' + (c.command_id === freshId ? " fresh" : "") + '">' +
+        '<div class="cmd-head"><span class="cmd-id">' + esc(c.command_id) + '</span>' +
+        '<span class="st ' + cls + '">' + esc(STATUS_TEXT[c.status] || c.status) + '</span></div>' +
+        '<div class="cmd-body">' + esc(ACTION_LABEL[c.action] || c.action) + ' · 端点 ' + esc(c.endpoint) +
+        ' · 电源=' + (c.params.power ? "开" : "关") + '</div>' +
+        '<div class="flow">' + flowOf(c).map(function (f) {
+          return '<span class="step ' + f.cls + '">' + esc(f.name) + '</span>';
+        }).join("") + '</div>' +
+        (c.error && c.error.code ? '<div class="cmd-err">' + esc(c.error.code) + " " + esc(c.error.message || "") + '</div>' : "") +
+        '</div>';
+    }).join("");
 
     var events = state.events.map(function (e) {
       var text = "";
@@ -656,17 +750,7 @@
         '</div>';
     }).join("");
 
-    host.innerHTML =
-      '<section class="card hero">' +
-        '<button class="back" id="btnBack" type="button">← 返回</button>' +
-        '<div class="hero-main">' +
-          '<div class="hero-title"><h2>' + esc(dev.name) + '</h2>' +
-          '<span class="badge ' + (dev.online ? "on" : "off") + '">' + (dev.online ? "在线" : "离线") + '</span></div>' +
-          '<p class="hero-meta">' + esc(dev.device_id) + " · " + esc(dev.gateway_id) + " · " + esc(dev.protocol) + '</p>' +
-          '<p class="hero-sub">最近活动 ' + fmtAgo(dev.last_seen_at_ms) + '</p>' +
-        '</div>' +
-        '<div class="control">' + controlHtml + '</div>' +
-      '</section>' +
+    $("#detailRest").innerHTML =
       '<section class="card"><h3>设备信息 <span class="hint">来自 capabilities 声明</span></h3>' +
         '<div class="info">' + infoHtml + '</div></section>' +
       '<section class="card"><h3>实际状态 <span class="hint">设备反馈值</span></h3>' +
@@ -678,18 +762,6 @@
         : '') +
       '<section class="card"><h3>事件历史 <span class="hint">按接收时间倒序</span></h3>' +
         (events || '<div class="empty">暂无事件</div>') + '</section>';
-
-    var back = $("#btnBack");
-    if (back) back.addEventListener("click", function () {
-      document.body.classList.remove("viewing");
-      state.selected = null;
-      renderAll();
-    });
-
-    var btn = $("#btnSwitch");
-    if (btn) btn.addEventListener("click", function () {
-      sendCommand(dev.device_id, ctrl.ep, ctrl.name, !ctrl.on);
-    });
   }
 
   function showFileHint() {
