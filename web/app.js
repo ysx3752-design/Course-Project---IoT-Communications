@@ -47,6 +47,13 @@
     failed: "执行失败",
     expired: "已过期"
   };
+  var PROTO_LABEL = { ble: "BLE", zigbee: "Zigbee", wifi: "Wi-Fi", mqtt: "MQTT" };
+  var PROP_LABEL = {
+    power: "电源", temperature: "温度", humidity: "湿度",
+    voltage: "电压", battery: "电量", brightness: "亮度", color: "颜色"
+  };
+  var ACTION_LABEL = { set_power: "开关控制", set_brightness: "亮度调节", set_color: "颜色设置" };
+
   var WS_TEXT = {
     idle: "未连接", connecting: "连接中", authenticating: "鉴权中",
     subscribing: "订阅中", ready: "实时在线", closed: "已断开", error: "实时异常"
@@ -85,6 +92,47 @@
     if (s < 86400) return Math.floor(s / 3600) + " 小时前";
     return Math.floor(s / 86400) + " 天前";
   }
+  // 依据 capabilities 判定设备形态：有可写布尔 + set_power 视为执行器
+  function kindOf(dev) {
+    var caps = dev.capabilities || {};
+    var eps = Object.keys(caps);
+    for (var i = 0; i < eps.length; i++) {
+      var c = caps[eps[i]] || {};
+      var actions = c.actions || [];
+      var props = c.properties || {};
+      for (var n in props) {
+        if (props[n].writable && props[n].type === "boolean" && actions.indexOf("set_power") >= 0) {
+          return { key: "actuator", label: "执行器" };
+        }
+      }
+    }
+    return { key: "sensor", label: "传感器" };
+  }
+
+  var ICON_ACTUATOR = '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M9 18h6"/><path d="M10 21h4"/><path d="M12 3a6 6 0 0 0-3.6 10.8c.5.4.8 1 .8 1.6V16h5.6v-.6c0-.6.3-1.2.8-1.6A6 6 0 0 0 12 3z"/></svg>';
+  var ICON_SENSOR = '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M14 14.8V5a2 2 0 1 0-4 0v9.8a4 4 0 1 0 4 0z"/><path d="M12 9v6"/></svg>';
+
+  function iconOf(kind) { return kind.key === "actuator" ? ICON_ACTUATOR : ICON_SENSOR; }
+
+  function propLabel(name) { return PROP_LABEL[name] || name; }
+  function protoLabel(p) { return PROTO_LABEL[p] || p; }
+
+  function capsText(dev) {
+    var caps = dev.capabilities || {};
+    var eps = Object.keys(caps);
+    if (!eps.length) return "—";
+    var c = caps[eps[0]] || {};
+    var props = Object.keys(c.properties || {});
+    var actions = c.actions || [];
+    var bits = [];
+    var readable = props.some(function (n) { return c.properties[n].readable; });
+    var writable = props.some(function (n) { return c.properties[n].writable; });
+    if (readable) bits.push("可读");
+    if (writable) bits.push("可写");
+    if (actions.length) bits.push(actions.map(function (a) { return ACTION_LABEL[a] || a; }).join("、"));
+    return bits.join(" · ") || "—";
+  }
+
   function unitLabel(u) {
     if (!u) return "";
     if (u === "degC") return "℃";
@@ -444,7 +492,7 @@
     var v = props[name];
     var cap = (dev.capabilities && dev.capabilities[ep] && dev.capabilities[ep].properties[name]) || {};
     var text = typeof v === "boolean" ? (v ? "开启" : "关闭") : v + (cap.unit ? " " + unitLabel(cap.unit) : "");
-    return name + " " + text;
+    return propLabel(name) + " " + text;
   }
 
   function renderDevices() {
@@ -452,10 +500,17 @@
     var el = $("#devList");
     if (!state.devices.length) { el.innerHTML = '<div class="empty">暂无设备</div>'; return; }
     el.innerHTML = state.devices.map(function (d) {
-      return '<div class="item' + (state.selected === d.device_id ? " active" : "") + '" data-dev="' + esc(d.device_id) + '">' +
-        '<div class="item-row"><span class="item-name"><i class="dot' + (d.online ? " on" : "") + '"></i>' + esc(d.name) + '</span>' +
-        '<span class="tag ' + esc(d.protocol) + '">' + esc(d.protocol) + '</span></div>' +
-        '<div class="item-sub"><span>' + esc(summary(d)) + '</span><span>' + fmtAgo(d.last_seen_at_ms) + '</span></div>' +
+      var kind = kindOf(d);
+      var sum = summary(d);
+      return '<div class="item' + (state.selected === d.device_id ? " active" : "") +
+          (d.online ? "" : " offline") + '" data-dev="' + esc(d.device_id) + '">' +
+        '<span class="dev-icon ' + kind.key + '">' + iconOf(kind) + '</span>' +
+        '<div class="item-main">' +
+          '<div class="item-row"><span class="item-name"><i class="dot' + (d.online ? " on" : "") + '"></i>' + esc(d.name) + '</span>' +
+          '<span class="tag ' + esc(d.protocol) + '">' + esc(protoLabel(d.protocol)) + '</span></div>' +
+          '<div class="item-sub"><span>' + esc(kind.label + (sum ? " · " + sum : "")) + '</span>' +
+          '<span>' + (d.online ? fmtAgo(d.last_seen_at_ms) : "离线") + '</span></div>' +
+        '</div>' +
         '</div>';
     }).join("");
   }
@@ -471,7 +526,7 @@
         ? (dev.capabilities[ep].properties[name] || {}) : {};
       return {
         kind: "readout",
-        label: (name || "状态") + (ep ? " · 端点 " + ep : ""),
+        label: (name ? propLabel(name) : "状态") + (ep ? " · 端点 " + ep : ""),
         value: name ? String(props[name]) : "—",
         unit: unitLabel(cap.unit || "")
       };
@@ -499,7 +554,7 @@
       name: target.name,
       on: on,
       disabled: disabled,
-      label: target.name + " · 端点 " + target.ep,
+      label: propLabel(target.name) + " · 端点 " + target.ep,
       stateText: label
     };
   }
@@ -538,13 +593,27 @@
       : '<div class="control-text"><span class="control-label">' + esc(ctrl.label) + '</span></div>' +
         '<div class="readout">' + esc(ctrl.value) + '<small>' + esc(ctrl.unit) + '</small></div>';
 
+    var kind = kindOf(dev);
+    var infoHtml = [
+      ["设备类型", kind.label],
+      ["设备 ID", dev.device_id],
+      ["所属网关", dev.gateway_id],
+      ["通信协议", protoLabel(dev.protocol)],
+      ["端点", Object.keys(dev.capabilities || {}).join("、") || "—"],
+      ["能力", capsText(dev)],
+      ["状态修订", String(dev.state_revision)],
+      ["最近活动", dev.online ? fmtAgo(dev.last_seen_at_ms) : (fmtAgo(dev.last_seen_at_ms) + "（离线）")]
+    ].map(function (row) {
+      return '<div class="info-row"><span>' + esc(row[0]) + '</span><b>' + esc(row[1]) + '</b></div>';
+    }).join("");
+
     var states = [];
     Object.keys(dev.reported_state || {}).forEach(function (ep) {
       var props = dev.reported_state[ep];
       Object.keys(props).forEach(function (name) {
         var cap = (dev.capabilities && dev.capabilities[ep] && dev.capabilities[ep].properties[name]) || {};
         states.push(
-          '<div class="state"><div class="state-k"><span>' + esc(name) + '</span><span>端点 ' + esc(ep) + '</span></div>' +
+          '<div class="state"><div class="state-k"><span>' + esc(propLabel(name)) + '</span><span>端点 ' + esc(ep) + '</span></div>' +
           '<div class="state-v">' + esc(String(props[name])) + (cap.unit ? " " + unitLabel(cap.unit) : "") + '</div></div>'
         );
       });
@@ -570,8 +639,10 @@
 
     var events = state.events.map(function (e) {
       var text = "";
-      if (e.type === "property_reported") text = e.data.endpoint + "." + e.data.property + " = " + e.data.value;
-      else if (e.type === "device_presence") text = "online = " + e.data.online;
+      if (e.type === "property_reported") {
+        text = "端点 " + e.data.endpoint + " · " + propLabel(e.data.property) + " = " + e.data.value;
+      } else if (e.type === "device_presence") {
+        text = e.data.online ? "设备上线" : "设备离线";
       else if (e.type === "alarm") text = (e.data.code || "") + " " + (e.data.message || "");
       else text = JSON.stringify(e.data);
       return '<div class="ev">' +
@@ -593,10 +664,15 @@
         '</div>' +
         '<div class="control">' + controlHtml + '</div>' +
       '</section>' +
+      '<section class="card"><h3>设备信息 <span class="hint">来自 capabilities 声明</span></h3>' +
+        '<div class="info">' + infoHtml + '</div></section>' +
       '<section class="card"><h3>实际状态 <span class="hint">设备反馈值</span></h3>' +
-        '<div class="state-grid">' + (states.join("") || '<div class="empty">暂无状态</div>') + '</div></section>' +
-      '<section class="card"><h3>命令记录 <span class="hint">受理 → 下发 → 接收 → 完成</span></h3>' +
-        (cmds || '<div class="empty">还没有命令，点上方开关下发一条</div>') + '</section>' +
+        '<div class="state-grid">' + (states.join("") || '<div class="empty">暂无状态</div>') + '</div>' +
+        (kind.key === "sensor" ? '<p class="note">该设备仅上报数据，不支持下发控制</p>' : '') + '</section>' +
+      (kind.key === "actuator"
+        ? '<section class="card"><h3>命令记录 <span class="hint">受理 → 下发 → 接收 → 完成</span></h3>' +
+          (cmds || '<div class="empty">还没有命令，点上方开关下发一条</div>') + '</section>'
+        : '') +
       '<section class="card"><h3>事件历史 <span class="hint">按接收时间倒序</span></h3>' +
         (events || '<div class="empty">暂无事件</div>') + '</section>';
 
