@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>TinyGate · 物联网网关控制台</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+
+<header class="top">
+  <div class="brand">
+    <span class="mark">TG</span>
+    <div class="brand-text">
+      <h1>TinyGate</h1>
+      <p>物联网边缘网关控制台</p>
+    </div>
+  </div>
+  <div class="top-right">
+    <span class="pill" id="wsPill"><i></i><span id="wsText">连接中</span></span>
+    <button class="btn" id="btnRefresh" type="button">刷新</button>
+  </div>
+</header>
+
+<main class="page">
+
+  <section class="stats">
+    <div class="stat">
+      <span class="stat-label">在线网关</span>
+      <strong id="statGw">—</strong>
+    </div>
+    <div class="stat">
+      <span class="stat-label">在线设备</span>
+      <strong id="statDev">—</strong>
+    </div>
+    <div class="stat">
+      <span class="stat-label">执行中命令</span>
+      <strong id="statCmd">0</strong>
+    </div>
+    <div class="stat">
+      <span class="stat-label">最近事件</span>
+      <strong id="statEvt">0</strong>
+    </div>
+  </section>
+
+  <div class="grid">
+
+    <aside class="side" id="side">
+      <section class="panel">
+        <h2>网关 <span class="count" id="gwCount">0</span></h2>
+        <div id="gwList" class="list"></div>
+      </section>
+      <section class="panel">
+        <h2>设备 <span class="count" id="devCount">0</span></h2>
+        <div id="devList" class="list"></div>
+      </section>
+    </aside>
+
+    <section class="detail" id="detail">
+      <div class="placeholder" id="placeholder">
+        <div class="placeholder-icon">⌁</div>
+        <p>从左侧选择一台设备</p>
+        <span>查看实时状态、下发控制指令、追踪命令流转</span>
+      </div>
+    </section>
+
+  </div>
+</main>
+
+<div class="toast" id="toast"></div>
+
+<script src="app.js"></script>
+</body>
+</html>
