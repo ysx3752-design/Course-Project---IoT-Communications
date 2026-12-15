@@ -350,8 +350,13 @@ func (s *Store) ApplyEvent(ev *Event) (*Device, error) {
 	}
 
 	dev, err := s.GetDevice(ev.DeviceID)
+	if errors.Is(err, errNotFound) {
+		// 网关只作为中转：边缘子设备首次上报时自动登记到所属网关名下，
+		// 后续能力随属性事件动态补齐。未出现过的动作不会被授予。
+		dev, err = s.ensureEdgeDevice(ev)
+	}
 	if err != nil {
-		return nil, nil // 未登记设备：只存事件，不产生控制权限
+		return nil, err
 	}
 
 	switch ev.Type {
@@ -369,12 +374,30 @@ func (s *Store) ApplyEvent(ev *Event) (*Device, error) {
 		state[ep][prop] = val
 		stateRaw, _ := json.Marshal(state)
 
+		caps := dev.Capabilities
+		epCap, ok := caps[ep]
+		if !ok {
+			epCap = EndpointCapability{Properties: map[string]PropertyCapability{}, Actions: []string{}}
+		}
+		if epCap.Properties == nil {
+			epCap.Properties = map[string]PropertyCapability{}
+		}
+		if _, exists := epCap.Properties[prop]; !exists {
+			propertyCap, action := inferPropertyCapability(prop, val)
+			epCap.Properties[prop] = propertyCap
+			if action != "" && !contains(epCap.Actions, action) {
+				epCap.Actions = append(epCap.Actions, action)
+			}
+		}
+		caps[ep] = epCap
+		capsRaw, _ := json.Marshal(caps)
+
 		// 契约：按 (boot_counter, seq) 排序，旧顺序不能覆盖当前状态
 		res, err := s.db.Exec(
-			`UPDATE devices SET reported_state=?, last_seen_at_ms=?, state_revision=state_revision+1,
+			`UPDATE devices SET reported_state=?, capabilities=?, last_seen_at_ms=?, state_revision=state_revision+1,
 			 last_boot_counter=?, last_seq=?
 			 WHERE device_id=? AND (last_boot_counter < ? OR (last_boot_counter=? AND last_seq < ?))`,
-			string(stateRaw), ev.ReceivedAtMs, ev.BootCounter, ev.Seq, ev.DeviceID,
+			string(stateRaw), string(capsRaw), ev.ReceivedAtMs, ev.BootCounter, ev.Seq, ev.DeviceID,
 			ev.BootCounter, ev.BootCounter, ev.Seq)
 		if err != nil {
 			return nil, err
@@ -398,6 +421,73 @@ func (s *Store) ApplyEvent(ev *Event) (*Device, error) {
 	}
 
 	return s.GetDevice(ev.DeviceID)
+}
+
+// ensureEdgeDevice 登记网关下的新子设备；并发首次上报时由 INSERT IGNORE 兜底。
+func (s *Store) ensureEdgeDevice(ev *Event) (*Device, error) {
+	protocol := edgeProtocol(ev.DeviceID, ev.Data)
+	if _, err := s.db.Exec(
+		`INSERT IGNORE INTO gateways (gateway_id,name,online,firmware_version) VALUES (?,?,0,'')`,
+		ev.GatewayID, ev.GatewayID); err != nil {
+		return nil, err
+	}
+	name := edgeDeviceName(ev.DeviceID, protocol)
+	if _, err := s.db.Exec(
+		`INSERT IGNORE INTO devices
+		 (device_id,gateway_id,name,protocol,online,last_seen_at_ms,capabilities,reported_state,state_revision)
+		 VALUES (?,?,?,?,0,NULL,'{}','{}',0)`,
+		ev.DeviceID, ev.GatewayID, name, protocol); err != nil {
+		return nil, err
+	}
+	return s.GetDevice(ev.DeviceID)
+}
+
+func edgeProtocol(deviceID string, data map[string]any) string {
+	if p, ok := data["protocol"].(string); ok && (p == "ble" || p == "zigbee") {
+		return p
+	}
+	if strings.HasPrefix(deviceID, "ble") || strings.HasPrefix(deviceID, "actuator") {
+		return "ble"
+	}
+	return "zigbee"
+}
+
+func edgeDeviceName(deviceID, protocol string) string {
+	short := deviceID
+	if len(short) > 4 {
+		short = short[len(short)-4:]
+	}
+	switch protocol {
+	case "ble":
+		return "BLE 设备 " + short
+	case "zigbee":
+		return "Zigbee 设备 " + short
+	default:
+		return deviceID
+	}
+}
+
+// inferPropertyCapability 由动态属性名和首个上报值推导只读能力；仅 power 属性
+// 声明 set_power，其余动作保持未授权。
+func inferPropertyCapability(name string, value any) (PropertyCapability, string) {
+	switch name {
+	case "temperature":
+		return PropertyCapability{Type: "number", Readable: true, Writable: false, Unit: "degC"}, ""
+	case "humidity":
+		return PropertyCapability{Type: "number", Readable: true, Writable: false, Unit: "%RH"}, ""
+	case "illuminance":
+		return PropertyCapability{Type: "number", Readable: true, Writable: false, Unit: "lux"}, ""
+	case "power":
+		return PropertyCapability{Type: "boolean", Readable: true, Writable: true}, "set_power"
+	}
+	switch value.(type) {
+	case bool:
+		return PropertyCapability{Type: "boolean", Readable: true, Writable: false}, ""
+	case string:
+		return PropertyCapability{Type: "string", Readable: true, Writable: false}, ""
+	default:
+		return PropertyCapability{Type: "number", Readable: true, Writable: false}, ""
+	}
 }
 
 func nullInt(p *int64) any {
