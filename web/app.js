@@ -49,7 +49,7 @@
   };
   var PROTO_LABEL = { ble: "BLE", zigbee: "Zigbee", wifi: "Wi-Fi", mqtt: "MQTT" };
   var PROP_LABEL = {
-    power: "电源", temperature: "温度", humidity: "湿度",
+    power: "电源", temperature: "温度", humidity: "湿度", illuminance: "光照",
     voltage: "电压", battery: "电量", brightness: "亮度", color: "颜色"
   };
   var ACTION_LABEL = { set_power: "开关控制", set_brightness: "亮度调节", set_color: "颜色设置" };
