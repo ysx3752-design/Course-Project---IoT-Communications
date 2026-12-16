@@ -547,6 +547,11 @@
     var html = state.devices.map(function (d) {
       var kind = kindOf(d);
       var sum = summary(d);
+      var ctrl = buildControl(d);
+      var sw = ctrl.kind === "switch"
+        ? '<button class="mini-switch' + (ctrl.on ? " on" : "") + '" data-toggle="' + esc(d.device_id) + '"' +
+          (ctrl.disabled ? " disabled" : "") + ' title="' + esc(ctrl.stateText) + '" aria-label="切换 ' + esc(d.name) + ' 开关"></button>'
+        : "";
       return '<div class="item' + (state.selected === d.device_id ? " active" : "") +
           (d.online ? "" : " offline") + '" data-dev="' + esc(d.device_id) + '">' +
         '<span class="dev-icon ' + kind.key + '">' + iconOf(kind) + '</span>' +
@@ -555,7 +560,7 @@
           '<span class="tag ' + esc(d.protocol) + '">' + esc(protoLabel(d.protocol)) + '</span></div>' +
           '<div class="item-sub"><span>' + esc(kind.label + (sum ? " · " + sum : "")) + '</span>' +
           '<span>' + (d.online ? fmtAgo(d.last_seen_at_ms) : "离线") + '</span></div>' +
-        '</div>' +
+        '</div>' + sw +
         '</div>';
     }).join("");
     if (html !== state._devHtml) { state._devHtml = html; el.innerHTML = html; }
@@ -869,6 +874,16 @@
   /* ---------------- 事件绑定 ---------------- */
 
   $("#devList").addEventListener("click", function (e) {
+    var sw = e.target.closest("[data-toggle]");
+    if (sw) {
+      e.stopPropagation();
+      var d = findDevice(sw.getAttribute("data-toggle"));
+      if (!d) return;
+      var c = buildControl(d);
+      if (c.kind !== "switch" || c.disabled) return;
+      sendCommand(d.device_id, c.ep, c.name, !c.on);
+      return;
+    }
     var item = e.target.closest("[data-dev]");
     if (item) selectDevice(item.getAttribute("data-dev"));
   });
