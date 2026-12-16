@@ -37,8 +37,9 @@
       <span class="stat-label">执行中命令</span>
       <strong id="statCmd">0</strong>
     </div>
-    <div class="stat">
+    <div class="stat clickable" id="statEvtCard" role="button" tabindex="0" title="点击查看事件列表">
       <span class="stat-label">最近事件</span>
+      <span class="stat-hint">查看 ›</span>
       <strong id="statEvt">0</strong>
     </div>
   </section>
@@ -66,6 +67,19 @@
 
   </div>
 </main>
+
+<div class="overlay hidden" id="eventModal" role="dialog" aria-modal="true" aria-labelledby="evTitle">
+  <div class="modal">
+    <div class="modal-head">
+      <div>
+        <h3 id="evTitle">事件详情</h3>
+        <p class="modal-sub" id="evSub"></p>
+      </div>
+      <button class="btn" id="evClose" type="button">关闭</button>
+    </div>
+    <div class="ev-modal-list" id="evModalList"></div>
+  </div>
+</div>
 
 <div class="toast" id="toast"></div>
 

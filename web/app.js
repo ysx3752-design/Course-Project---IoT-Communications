@@ -701,6 +701,15 @@
     }
   }
 
+  function eventText(e) {
+    if (e.type === "property_reported") {
+      return "端点 " + e.data.endpoint + " · " + propLabel(e.data.property) + " = " + e.data.value;
+    }
+    if (e.type === "device_presence") return e.data.online ? "设备上线" : "设备离线";
+    if (e.type === "alarm") return (e.data.code || "") + " " + (e.data.message || "");
+    return JSON.stringify(e.data);
+  }
+
   function renderRest(dev) {
     var kind = kindOf(dev);
     var infoHtml = [
@@ -753,16 +762,7 @@
     }).join("");
 
     var events = state.events.map(function (e) {
-      var text = "";
-      if (e.type === "property_reported") {
-        text = "端点 " + e.data.endpoint + " · " + propLabel(e.data.property) + " = " + e.data.value;
-      } else if (e.type === "device_presence") {
-        text = e.data.online ? "设备上线" : "设备离线";
-      } else if (e.type === "alarm") {
-        text = (e.data.code || "") + " " + (e.data.message || "");
-      } else {
-        text = JSON.stringify(e.data);
-      }
+      var text = eventText(e);
       return '<div class="ev">' +
         '<time>' + fmtTime(e.received_at_ms) + '</time>' +
         '<span class="type">' + esc(e.type) + '</span>' +
@@ -784,6 +784,35 @@
         (events || '<div class="empty">暂无事件</div>') + '</section>';
     var restEl = $("#detailRest");
     if (restEl && restHtml !== state._restHtml) { state._restHtml = restHtml; restEl.innerHTML = restHtml; }
+  }
+
+  function openEvents() {
+    if (!state.selected) { toast("先在左侧选择一台设备"); return; }
+    var dev = findDevice(state.selected);
+    $("#evTitle").textContent = "事件详情" + (dev ? " · " + dev.name : "");
+    $("#evSub").textContent = state.events.length
+      ? "最近 " + state.events.length + " 条" + (state.eventsMore ? "（还有更早的记录）" : "") + " · 点击任意一条展开原始报文"
+      : "";
+    var host = $("#evModalList");
+    host.innerHTML = state.events.length
+      ? state.events.map(function (e) {
+          return '<details class="ev-item">' +
+            '<summary>' +
+              '<time>' + fmtTime(e.received_at_ms) + '</time>' +
+              '<span class="type">' + esc(e.type) + '</span>' +
+              '<span class="val">' + esc(eventText(e)) + '</span>' +
+              (e.replayed ? '<span class="replay">补传</span>' : '<span class="chev">›</span>') +
+            '</summary>' +
+            '<div class="ev-meta">event_id ' + esc(e.event_id) + ' · gateway ' + esc(e.gateway_id) + ' · device ' + esc(e.device_id) + '</div>' +
+            '<pre class="ev-json">' + esc(JSON.stringify(e, null, 2)) + '</pre>' +
+          '</details>';
+        }).join("")
+      : '<div class="empty">暂无事件</div>';
+    $("#eventModal").classList.remove("hidden");
+  }
+
+  function closeEvents() {
+    $("#eventModal").classList.add("hidden");
   }
 
   function showFileHint() {
@@ -815,6 +844,19 @@
     if (item) selectDevice(item.getAttribute("data-dev"));
   });
 
+  $("#statEvtCard").addEventListener("click", openEvents);
+  $("#statEvtCard").addEventListener("keydown", function (e) {
+    if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openEvents(); }
+  });
+  $("#evClose").addEventListener("click", closeEvents);
+  $("#eventModal").addEventListener("click", function (e) {
+    if (e.target === this) closeEvents();
+  });
+  // 事件历史列表的每一行也可以点开
+  $("#detail").addEventListener("click", function (e) {
+    if (e.target.closest(".ev")) openEvents();
+  });
+
   $("#btnRefresh").addEventListener("click", function () {
     loadSnapshot().then(function () {
       toast("已刷新");
@@ -823,7 +865,10 @@
   });
 
   document.addEventListener("keydown", function (e) {
-    if (e.key === "Escape" && document.body.classList.contains("viewing")) {
+    if (e.key !== "Escape") return;
+    var modal = $("#eventModal");
+    if (modal && !modal.classList.contains("hidden")) { closeEvents(); return; }
+    if (document.body.classList.contains("viewing")) {
       document.body.classList.remove("viewing");
       state.selected = null;
       renderAll();
