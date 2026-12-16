@@ -64,6 +64,7 @@
     devices: [],
     commands: {},
     events: [],
+    eventsMore: false,
     selected: null,
     rendered: null,
     seenCmds: {},
@@ -275,9 +276,22 @@
   function loadEvents(deviceId) {
     return api.events(deviceId).then(function (res) {
       if (state.selected !== deviceId) return;
-      state.events = (res.data && res.data.items) || [];
+      var items = (res.data && res.data.items) || [];
+      var more = !!(res.data && res.data.next_cursor);
+      // 内容没变就不重绘：避免每 10 秒把整个详情区重建一次造成闪烁
+      if (more === state.eventsMore && sameEvents(state.events, items)) return;
+      state.events = items;
+      state.eventsMore = more;
       renderDetail();
     }).catch(function () {});
+  }
+
+  function sameEvents(a, b) {
+    if (a.length !== b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i].event_id !== b[i].event_id || a[i].received_at_ms !== b[i].received_at_ms) return false;
+    }
+    return true;
   }
 
   function selectDevice(id) {
@@ -450,7 +464,7 @@
     setStat($("#statGw"), gwOn + " / " + state.gateways.length);
     setStat($("#statDev"), devOn + " / " + state.devices.length);
     setStat($("#statCmd"), String(running));
-    setStat($("#statEvt"), String(state.events.length));
+    setStat($("#statEvt"), state.events.length ? state.events.length + (state.eventsMore ? "+" : "") : "0");
   }
 
   // 数值变化时轻微弹一下，避免"数据悄悄变了"没人注意
@@ -469,13 +483,14 @@
     $("#gwCount").textContent = state.gateways.length;
     var el = $("#gwList");
     if (!state.gateways.length) { el.innerHTML = '<div class="empty">暂无网关</div>'; return; }
-    el.innerHTML = state.gateways.map(function (g) {
+    var html = state.gateways.map(function (g) {
       return '<div class="item">' +
         '<div class="item-row"><span class="item-name"><i class="dot' + (g.online ? " on" : "") + '"></i>' + esc(g.name) + '</span></div>' +
         '<div class="item-sub"><span>' + esc(g.gateway_id) + '</span><span>固件 ' + esc(g.firmware_version) + '</span></div>' +
         '<div class="item-sub"><span>心跳 ' + fmtAgo(g.last_seen_at_ms) + '</span></div>' +
         '</div>';
     }).join("");
+    if (html !== state._gwHtml) { state._gwHtml = html; el.innerHTML = html; }
   }
 
   function primaryProp(dev) {
@@ -513,7 +528,7 @@
     $("#devCount").textContent = state.devices.length;
     var el = $("#devList");
     if (!state.devices.length) { el.innerHTML = '<div class="empty">暂无设备</div>'; return; }
-    el.innerHTML = state.devices.map(function (d) {
+    var html = state.devices.map(function (d) {
       var kind = kindOf(d);
       var sum = summary(d);
       return '<div class="item' + (state.selected === d.device_id ? " active" : "") +
@@ -527,6 +542,7 @@
         '</div>' +
         '</div>';
     }).join("");
+    if (html !== state._devHtml) { state._devHtml = html; el.innerHTML = html; }
   }
 
   function buildControl(dev) {
@@ -604,6 +620,7 @@
 
     if (!dev) {
       state.rendered = null;
+      state._restHtml = "";
       host.classList.remove("enter");
       host.innerHTML = '<div class="placeholder" id="placeholder">' +
         '<div class="placeholder-icon">⌁</div>' +
@@ -625,6 +642,7 @@
         '</section>' +
         '<div id="detailRest"></div>';
       state.rendered = dev.device_id;
+      state._restHtml = "";
 
       $("#btnBack").addEventListener("click", function () {
         document.body.classList.remove("viewing");
@@ -651,13 +669,16 @@
     renderRest(dev);
   }
 
+  function setText(el, text) { if (el && el.textContent !== text) el.textContent = text; }
+
   function updateHero(dev) {
-    $("#heroName").textContent = dev.name;
+    setText($("#heroName"), dev.name);
     var badge = $("#heroBadge");
-    badge.textContent = dev.online ? "在线" : "离线";
-    badge.className = "badge " + (dev.online ? "on" : "off");
-    $("#heroMeta").textContent = dev.device_id + " · " + dev.gateway_id + " · " + protoLabel(dev.protocol);
-    $("#heroSub").textContent = "最近活动 " + fmtAgo(dev.last_seen_at_ms);
+    setText(badge, dev.online ? "在线" : "离线");
+    var bcls = "badge " + (dev.online ? "on" : "off");
+    if (badge.className !== bcls) badge.className = bcls;
+    setText($("#heroMeta"), dev.device_id + " · " + dev.gateway_id + " · " + protoLabel(dev.protocol));
+    setText($("#heroSub"), "最近活动 " + fmtAgo(dev.last_seen_at_ms));
 
     var ctrl = buildControl(dev);
     var box = $("#heroControl");
@@ -750,7 +771,7 @@
         '</div>';
     }).join("");
 
-    $("#detailRest").innerHTML =
+    var restHtml =
       '<section class="card"><h3>设备信息 <span class="hint">来自 capabilities 声明</span></h3>' +
         '<div class="info">' + infoHtml + '</div></section>' +
       '<section class="card"><h3>实际状态 <span class="hint">设备反馈值</span></h3>' +
@@ -761,6 +782,8 @@
           : '<div class="empty">还没有命令，点上方开关下发一条</div>')) + '</section>' +
       '<section class="card"><h3>事件历史 <span class="hint">按接收时间倒序</span></h3>' +
         (events || '<div class="empty">暂无事件</div>') + '</section>';
+    var restEl = $("#detailRest");
+    if (restEl && restHtml !== state._restHtml) { state._restHtml = restHtml; restEl.innerHTML = restHtml; }
   }
 
   function showFileHint() {
@@ -821,6 +844,7 @@
 
   // 推送不可靠时的兜底同步
   setInterval(function () {
+    if (document.hidden) return;
     api.devices().then(function (res) {
       var changed = false;
       ((res.data && res.data.items) || []).forEach(function (d) {
@@ -831,6 +855,7 @@
   }, 8000);
 
   setInterval(function () {
+    if (document.hidden) return;
     api.gateways().then(function (res) {
       var changed = false;
       ((res.data && res.data.items) || []).forEach(function (g) {
@@ -841,6 +866,6 @@
   }, 30000);
 
   setInterval(function () {
-    if (state.selected) loadEvents(state.selected);
+    if (!document.hidden && state.selected) loadEvents(state.selected);
   }, 10000);
 })();
