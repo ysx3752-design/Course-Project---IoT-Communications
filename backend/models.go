@@ -1,5 +1,6 @@
 package main
 
+// models.go —— 网关、设备、命令、事件与 WebSocket 帧的数据结构定义。
 // 与 contracts/schemas/messages.schema.json 一一对应的类型。
 // 字段名、可空性、枚举值都必须与 schema 完全一致，改动前先改契约。
 

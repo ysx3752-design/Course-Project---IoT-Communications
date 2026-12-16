@@ -1,5 +1,7 @@
 package main
 
+// api.go —— HTTP 接口层：路由、中间件、各接口处理函数、分页游标与后台清扫器。
+
 import (
 	"encoding/base64"
 	"encoding/json"
@@ -20,12 +22,14 @@ type API struct {
 	cfg   Config
 }
 
+// NewAPI 组装 API 处理器，注入数据层、实时推送、MQTT 与配置。
 func NewAPI(st *Store, hub *Hub, mq *MQTT, cfg Config) *API {
 	return &API{store: st, hub: hub, mq: mq, cfg: cfg}
 }
 
 // ---------- 响应包裹 ----------
 
+// writeData 输出统一成功响应 {data, request_id}。
 func writeData(w http.ResponseWriter, status int, data any) {
 	jsonHeader(w)
 	w.WriteHeader(status)
@@ -35,6 +39,7 @@ func writeData(w http.ResponseWriter, status int, data any) {
 	})
 }
 
+// writeErr 输出统一错误响应 {error:{code,message}, request_id}。
 func writeErr(w http.ResponseWriter, status int, code, msg string) {
 	jsonHeader(w)
 	w.WriteHeader(status)
@@ -50,16 +55,19 @@ func writeAccepted(w http.ResponseWriter, location string, data any) {
 	writeData(w, 202, data)
 }
 
+// writeList 输出列表响应 {items, next_cursor}，next_cursor 为 nil 表示没有下一页。
 func writeList(w http.ResponseWriter, status int, items any, nextCursor *string) {
 	writeData(w, status, map[string]any{"items": items, "next_cursor": nextCursor})
 }
 
 // ---------- 游标 ----------
 
+// encCursor 把 offset 编码成 base64 不透明游标（网关/设备列表分页用）。
 func encCursor(offset int) string {
 	return base64.RawURLEncoding.EncodeToString([]byte("o:" + strconv.Itoa(offset)))
 }
 
+// decCursor 解码 offset 游标，非法输入返回 false。
 func decCursor(s string) (int, bool) {
 	raw, err := base64.RawURLEncoding.DecodeString(s)
 	if err != nil || !strings.HasPrefix(string(raw), "o:") {
@@ -72,10 +80,12 @@ func decCursor(s string) (int, bool) {
 	return n, true
 }
 
+// encEventCursor 把 (received_at_ms, event_id) 编码成事件分页游标。
 func encEventCursor(ms int64, id string) string {
 	return base64.RawURLEncoding.EncodeToString([]byte("k:" + strconv.FormatInt(ms, 10) + ":" + id))
 }
 
+// decEventCursor 解码事件游标，格式不对返回 false。
 func decEventCursor(s string) (int64, string, bool) {
 	raw, err := base64.RawURLEncoding.DecodeString(s)
 	if err != nil {
@@ -92,6 +102,7 @@ func decEventCursor(s string) (int64, string, bool) {
 	return ms, parts[2], true
 }
 
+// pageParams 从 query 解析 limit（1..100，默认 20）与 cursor 偏移。
 func pageParams(r *http.Request) (int, int) {
 	limit := 20
 	if v := r.URL.Query().Get("limit"); v != "" {
@@ -116,6 +127,7 @@ func pageParams(r *http.Request) (int, int) {
 
 // ---------- 中间件 ----------
 
+// withMiddleware 包装 CORS、OPTIONS 预检、panic 兜底和 Bearer 鉴权（/api/v1 下除 /ws 外都要求令牌）。
 func (a *API) withMiddleware(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if origin := r.Header.Get("Origin"); origin != "" {
@@ -154,6 +166,7 @@ func (a *API) withMiddleware(h http.Handler) http.Handler {
 	})
 }
 
+// Routes 注册全部 HTTP 路由，并在同一端口挂载 web/ 静态前端。
 func (a *API) Routes() http.Handler {
 	mux := http.NewServeMux()
 
@@ -178,6 +191,7 @@ func (a *API) Routes() http.Handler {
 	return a.withMiddleware(mux)
 }
 
+// health GET /healthz：返回服务状态、MQTT 连接状态、WS 连接数与服务器时间。
 func (a *API) health(w http.ResponseWriter, r *http.Request) {
 	jsonHeader(w)
 	_ = json.NewEncoder(w).Encode(map[string]any{
@@ -190,6 +204,7 @@ func (a *API) health(w http.ResponseWriter, r *http.Request) {
 
 // ---------- 网关 ----------
 
+// listGateways GET /api/v1/gateways：分页返回网关列表。
 func (a *API) listGateways(w http.ResponseWriter, r *http.Request) {
 	limit, offset := pageParams(r)
 	items, err := a.store.ListGateways(limit, offset)
@@ -210,6 +225,7 @@ func (a *API) listGateways(w http.ResponseWriter, r *http.Request) {
 	writeList(w, 200, items, next)
 }
 
+// getGateway GET /api/v1/gateways/{gateway_id}：返回单个网关。
 func (a *API) getGateway(w http.ResponseWriter, r *http.Request) {
 	g, err := a.store.GetGateway(r.PathValue("gateway_id"))
 	if errors.Is(err, errNotFound) {
@@ -225,6 +241,7 @@ func (a *API) getGateway(w http.ResponseWriter, r *http.Request) {
 
 // ---------- 设备 ----------
 
+// listDevices GET /api/v1/devices：分页返回设备，可用 gateway_id 过滤。
 func (a *API) listDevices(w http.ResponseWriter, r *http.Request) {
 	limit, offset := pageParams(r)
 	items, err := a.store.ListDevices(r.URL.Query().Get("gateway_id"), limit, offset)
@@ -240,6 +257,7 @@ func (a *API) listDevices(w http.ResponseWriter, r *http.Request) {
 	writeList(w, 200, items, next)
 }
 
+// getDevice GET /api/v1/devices/{device_id}：返回单个设备快照。
 func (a *API) getDevice(w http.ResponseWriter, r *http.Request) {
 	d, err := a.store.GetDevice(r.PathValue("device_id"))
 	if errors.Is(err, errNotFound) {
@@ -264,6 +282,7 @@ type createCommandReq struct {
 	TimeoutMs *int `json:"timeout_ms"`
 }
 
+// createCommand POST /api/v1/devices/{device_id}/commands：校验幂等键、能力与在线状态后落库并发布 MQTT，返回 202。
 func (a *API) createCommand(w http.ResponseWriter, r *http.Request) {
 	deviceID := r.PathValue("device_id")
 
@@ -389,6 +408,7 @@ func (a *API) createCommand(w http.ResponseWriter, r *http.Request) {
 	writeAccepted(w, "/api/v1/commands/"+cmd.CommandID, cmd)
 }
 
+// contains 判断字符串 v 是否在切片 list 中。
 func contains(list []string, v string) bool {
 	for _, x := range list {
 		if x == v {
@@ -398,6 +418,7 @@ func contains(list []string, v string) bool {
 	return false
 }
 
+// getCommand GET /api/v1/commands/{command_id}：查询命令当前状态（供前端轮询兜底）。
 func (a *API) getCommand(w http.ResponseWriter, r *http.Request) {
 	cmd, err := a.store.GetCommand(r.PathValue("command_id"))
 	if errors.Is(err, errNotFound) {
@@ -413,6 +434,7 @@ func (a *API) getCommand(w http.ResponseWriter, r *http.Request) {
 
 // ---------- 事件 ----------
 
+// listEvents GET /api/v1/devices/{device_id}/events：按接收时间倒序返回事件，支持时间范围与游标翻页。
 func (a *API) listEvents(w http.ResponseWriter, r *http.Request) {
 	deviceID := r.PathValue("device_id")
 	q := r.URL.Query()

@@ -1,5 +1,7 @@
 package main
 
+// store.go —— MySQL 数据层：建表、种子数据、网关/设备/事件/命令/幂等的读写与状态推进规则。
+
 import (
 	"database/sql"
 	"encoding/json"
@@ -18,6 +20,7 @@ type Store struct {
 	db *sql.DB
 }
 
+// OpenStore 打开 MySQL 连接池并 Ping，设定连接数上限与连接生命周期。
 func OpenStore(dsn string) (*Store, error) {
 	db, err := sql.Open("mysql", dsn)
 	if err != nil {
@@ -104,6 +107,7 @@ CREATE TABLE IF NOT EXISTS idempotency (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 `
 
+// Migrate 执行建表语句（CREATE TABLE IF NOT EXISTS），可重复调用。
 func (s *Store) Migrate() error {
 	for _, stmt := range splitStatements(schemaSQL) {
 		if _, err := s.db.Exec(stmt); err != nil {
@@ -113,6 +117,7 @@ func (s *Store) Migrate() error {
 	return nil
 }
 
+// splitStatements 按行尾分号把 schemaSQL 拆成一条条可执行的 SQL。
 func splitStatements(sqlText string) []string {
 	var out []string
 	var b strings.Builder
@@ -166,6 +171,7 @@ func (s *Store) Seed() error {
 
 // ---------------- 网关 ----------------
 
+// ListGateways 按 gateway_id 排序分页查询网关。
 func (s *Store) ListGateways(limit, offset int) ([]Gateway, error) {
 	rows, err := s.db.Query(
 		`SELECT gateway_id,name,online,last_seen_at_ms,firmware_version,state_revision
@@ -190,12 +196,14 @@ func (s *Store) ListGateways(limit, offset int) ([]Gateway, error) {
 	return out, rows.Err()
 }
 
+// CountGateways 统计网关总数（用于判断列表是否还有下一页）。
 func (s *Store) CountGateways() (int, error) {
 	var n int
 	err := s.db.QueryRow("SELECT COUNT(*) FROM gateways").Scan(&n)
 	return n, err
 }
 
+// GetGateway 按 ID 查询网关，不存在返回 errNotFound。
 func (s *Store) GetGateway(id string) (*Gateway, error) {
 	var g Gateway
 	var seen sql.NullInt64
@@ -256,6 +264,7 @@ func (s *Store) TouchGatewayStatus(st GatewayStatus) (*Gateway, bool, error) {
 
 // ---------------- 设备 ----------------
 
+// scanDevice 把一行查询结果扫描成 Device（含 capabilities / reported_state 的 JSON 解析）。
 func scanDevice(rows interface {
 	Scan(dest ...any) error
 }) (*Device, error) {
@@ -284,6 +293,7 @@ func scanDevice(rows interface {
 
 const deviceCols = `device_id,gateway_id,name,protocol,online,last_seen_at_ms,capabilities,reported_state,state_revision`
 
+// ListDevices 分页查询设备，gatewayID 非空时只返回该网关名下的设备。
 func (s *Store) ListDevices(gatewayID string, limit, offset int) ([]Device, error) {
 	q := `SELECT ` + deviceCols + ` FROM devices`
 	args := []any{}
@@ -311,6 +321,7 @@ func (s *Store) ListDevices(gatewayID string, limit, offset int) ([]Device, erro
 	return out, rows.Err()
 }
 
+// GetDevice 按 ID 查询设备，不存在返回 errNotFound。
 func (s *Store) GetDevice(id string) (*Device, error) {
 	row := s.db.QueryRow(`SELECT `+deviceCols+` FROM devices WHERE device_id=?`, id)
 	d, err := scanDevice(row)
@@ -440,6 +451,7 @@ func (s *Store) ensureEdgeDevice(ev *Event) (*Device, error) {
 	return s.GetDevice(ev.DeviceID)
 }
 
+// edgeProtocol 推断未知设备的协议：优先取事件 data.protocol，其次按 device_id 前缀（ble/actuator → ble，其余 zigbee）。
 func edgeProtocol(deviceID string, data map[string]any) string {
 	if p, ok := data["protocol"].(string); ok && (p == "ble" || p == "zigbee") {
 		return p
@@ -450,6 +462,7 @@ func edgeProtocol(deviceID string, data map[string]any) string {
 	return "zigbee"
 }
 
+// edgeDeviceName 为自动登记的设备生成默认名称：取 device_id 后 4 位并按协议加前缀。
 func edgeDeviceName(deviceID, protocol string) string {
 	short := deviceID
 	if len(short) > 4 {
@@ -488,6 +501,7 @@ func inferPropertyCapability(name string, value any) (PropertyCapability, string
 	}
 }
 
+// nullInt 把可空 *int64 转成 SQL 参数：nil 写入 NULL。
 func nullInt(p *int64) any {
 	if p == nil {
 		return nil
@@ -554,6 +568,7 @@ func (s *Store) ListEvents(deviceID string, from, to *int64, limit int, beforeMs
 const commandCols = `command_id,gateway_id,device_id,endpoint,action,params,status,
  issued_at_ms,expires_at_ms,updated_at_ms,command_revision,reported_state,error_code,error_message,last_result_seq`
 
+// scanCommand 扫描一行命令记录，返回 Command 与 last_result_seq。
 func scanCommand(row interface{ Scan(dest ...any) error }) (*Command, int64, error) {
 	var c Command
 	var paramsRaw []byte
@@ -581,6 +596,7 @@ func scanCommand(row interface{ Scan(dest ...any) error }) (*Command, int64, err
 	return &c, lastSeq, nil
 }
 
+// InsertCommand 插入一条新命令（初始 status=queued，待下发后推进）。
 func (s *Store) InsertCommand(c *Command) error {
 	paramsRaw, _ := json.Marshal(c.Params)
 	_, err := s.db.Exec(
@@ -592,6 +608,7 @@ func (s *Store) InsertCommand(c *Command) error {
 	return err
 }
 
+// GetCommand 按 command_id 查询命令，不存在返回 errNotFound。
 func (s *Store) GetCommand(id string) (*Command, error) {
 	row := s.db.QueryRow(`SELECT `+commandCols+` FROM commands WHERE command_id=?`, id)
 	c, _, err := scanCommand(row)
@@ -646,6 +663,7 @@ func (s *Store) UpdateCommandStatus(cmdID, status string, rep *CommandState, eb 
 	return next, true, err
 }
 
+// ExpiredCommands 找出已过期但仍处于进行中状态的命令 ID（每次最多 200 条）。
 func (s *Store) ExpiredCommands(now int64) ([]string, error) {
 	rows, err := s.db.Query(
 		`SELECT command_id FROM commands
@@ -665,10 +683,12 @@ func (s *Store) ExpiredCommands(now int64) ([]string, error) {
 	return out, rows.Err()
 }
 
+// isTerminal 判断命令状态是否为终态（succeeded / failed / expired）。
 func isTerminal(s string) bool {
 	return s == "succeeded" || s == "failed" || s == "expired"
 }
 
+// rank 给命令状态定序，用于拒绝状态倒退。
 func rank(s string) int {
 	switch s {
 	case "queued":
@@ -687,6 +707,7 @@ func rank(s string) int {
 
 // ---------------- 幂等 ----------------
 
+// GetIdempotent 按 scope 查询幂等记录，返回 fingerprint 与对应 command_id。
 func (s *Store) GetIdempotent(scope string) (string, string, bool, error) {
 	var fp, cmdID string
 	err := s.db.QueryRow("SELECT fingerprint,command_id FROM idempotency WHERE scope=?", scope).Scan(&fp, &cmdID)
@@ -699,6 +720,7 @@ func (s *Store) GetIdempotent(scope string) (string, string, bool, error) {
 	return fp, cmdID, true, nil
 }
 
+// PutIdempotent 写入幂等记录（同一 scope 重复写入忽略）。
 func (s *Store) PutIdempotent(scope, fp, cmdID string) error {
 	_, err := s.db.Exec(
 		`INSERT INTO idempotency (scope,fingerprint,command_id,created_at_ms) VALUES (?,?,?,?)
@@ -707,6 +729,7 @@ func (s *Store) PutIdempotent(scope, fp, cmdID string) error {
 	return err
 }
 
+// PurgeIdempotency 删除 created_at_ms 早于 before 的幂等记录（契约要求至少保留 24 小时）。
 func (s *Store) PurgeIdempotency(before int64) error {
 	_, err := s.db.Exec("DELETE FROM idempotency WHERE created_at_ms < ?", before)
 	return err

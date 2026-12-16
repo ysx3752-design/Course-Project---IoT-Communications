@@ -1,5 +1,7 @@
 package main
 
+// realtime.go —— WebSocket 实时通道：连接鉴权、按网关订阅、向浏览器广播通知。
+
 import (
 	"encoding/json"
 	"log"
@@ -35,10 +37,12 @@ var upgrader = websocket.Upgrader{
 	CheckOrigin:     func(r *http.Request) bool { return true },
 }
 
+// NewHub 创建 WebSocket 连接表，token 为空表示不校验令牌。
 func NewHub(token string) *Hub {
 	return &Hub{clients: map[*wsClient]struct{}{}, token: token}
 }
 
+// Handle 处理 /api/v1/ws：升级连接，5 秒内必须 authenticate，支持 subscribe 与 ping/pong。
 func (h *Hub) Handle(w http.ResponseWriter, r *http.Request) {
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
@@ -117,18 +121,21 @@ func (h *Hub) Handle(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// isAuthed 返回该连接是否已通过鉴权。
 func (c *wsClient) isAuthed() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.authed
 }
 
+// subscribed 返回该连接是否已鉴权并订阅了指定网关。
 func (c *wsClient) subscribed(gatewayID string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.authed && c.subs[gatewayID]
 }
 
+// sendJSON 把消息序列化后非阻塞写入发送队列，队列满则丢弃（保护慢客户端）。
 func (c *wsClient) sendJSON(v any) {
 	raw, err := json.Marshal(v)
 	if err != nil {
@@ -141,6 +148,7 @@ func (c *wsClient) sendJSON(v any) {
 	}
 }
 
+// writeLoop 独立协程把发送队列中的消息写到 WebSocket，写超时 10 秒。
 func (c *wsClient) writeLoop() {
 	for msg := range c.send {
 		_ = c.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
@@ -166,6 +174,7 @@ func (h *Hub) Broadcast(gatewayID string, n Notification) {
 	}
 }
 
+// Count 返回当前 WebSocket 连接总数（用于 /healthz 展示）。
 func (h *Hub) Count() int {
 	h.mu.RLock()
 	defer h.mu.RUnlock()

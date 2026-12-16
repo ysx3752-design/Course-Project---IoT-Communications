@@ -1,5 +1,7 @@
 package main
 
+// mqtt.go —— MQTT 客户端：订阅网关上行主题（events/status/command_results），发布下行命令（commands）。
+
 import (
 	"encoding/json"
 	"errors"
@@ -29,10 +31,12 @@ type MQTT struct {
 	cli   mqtt.Client
 }
 
+// NewMQTT 创建 MQTT 客户端包装（此时尚未连接，调用 Start 后生效）。
 func NewMQTT(cfg Config, store *Store, hub *Hub) *MQTT {
 	return &MQTT{cfg: cfg, store: store, hub: hub}
 }
 
+// Start 连接 broker 并订阅 events / status / command_results（QoS 1），断线自动重连。
 func (m *MQTT) Start() {
 	opts := mqtt.NewClientOptions()
 	opts.AddBroker(m.cfg.MQTTBroker)
@@ -82,10 +86,12 @@ func (m *MQTT) Start() {
 	}
 }
 
+// Connected 返回当前 MQTT 连接是否正常。
 func (m *MQTT) Connected() bool {
 	return m.cli != nil && m.cli.IsConnected()
 }
 
+// onMessage 把主题 tinygate/v1/gateways/{gw}/{suffix} 拆段，并按后缀分发到各处理函数。
 func (m *MQTT) onMessage(_ mqtt.Client, msg mqtt.Message) {
 	if len(msg.Payload()) > maxPayloadSize {
 		log.Printf("丢弃超长报文 topic=%s size=%d", msg.Topic(), len(msg.Payload()))
@@ -109,6 +115,7 @@ func (m *MQTT) onMessage(_ mqtt.Client, msg mqtt.Message) {
 	}
 }
 
+// handleEvent 校验归属与版本后落库事件，若数据变化则广播 device.state_changed。
 func (m *MQTT) handleEvent(gwID string, payload []byte) {
 	var ev Event
 	if err := json.Unmarshal(payload, &ev); err != nil {
@@ -136,6 +143,7 @@ func (m *MQTT) handleEvent(gwID string, payload []byte) {
 	}
 }
 
+// handleStatus 处理网关心跳/LWT 状态，更新网关并广播 gateway.status_changed。
 func (m *MQTT) handleStatus(gwID string, payload []byte) {
 	var st GatewayStatus
 	if err := json.Unmarshal(payload, &st); err != nil {
@@ -156,6 +164,7 @@ func (m *MQTT) handleStatus(gwID string, payload []byte) {
 	}
 }
 
+// handleResult 处理 command_results 回执，推进命令状态并广播 command.updated。
 func (m *MQTT) handleResult(gwID string, payload []byte) {
 	var res CommandResult
 	if err := json.Unmarshal(payload, &res); err != nil {

@@ -1,7 +1,10 @@
 package main
 
+// store_test.go —— 单元测试：自动登记设备的协议/命名推断与属性能力推断。
+
 import "testing"
 
+// TestEdgeProtocolAndName 表驱动测试 edgeProtocol 与 edgeDeviceName 的前缀/协议字段/后 4 位命名规则。
 func TestEdgeProtocolAndName(t *testing.T) {
 	cases := []struct {
 		id       string
@@ -24,6 +27,7 @@ func TestEdgeProtocolAndName(t *testing.T) {
 	}
 }
 
+// TestInferPropertyCapability 表驱动测试 inferPropertyCapability 对各属性类型的推断与动作授权。
 func TestInferPropertyCapability(t *testing.T) {
 	cases := []struct {
 		name     string

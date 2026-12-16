@@ -1,3 +1,4 @@
+// main.go —— 程序入口：启动顺序 配置 → 数据库 → MQTT → HTTP → 后台任务，并处理优雅退出。
 package main
 
 import (
@@ -11,6 +12,7 @@ import (
 	"time"
 )
 
+// main 启动流程：读配置 → 连 MySQL → 建表/种子 → 连 MQTT → 起 HTTP 与过期清扫；收到中断信号后优雅关闭。
 func main() {
 	log.SetFlags(log.LstdFlags)
 	log.SetPrefix("[tinygate] ")
