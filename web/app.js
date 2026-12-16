@@ -491,13 +491,8 @@
   // 数值变化时轻微弹一下，避免"数据悄悄变了"没人注意
   function setStat(el, val) {
     if (el.textContent === val) return;
-    var first = el.dataset.v === undefined;
     el.dataset.v = val;
     el.textContent = val;
-    if (first) return;
-    el.classList.remove("bump");
-    void el.offsetWidth;
-    el.classList.add("bump");
   }
 
   function renderGateways() {
@@ -642,6 +637,7 @@
     if (!dev) {
       state.rendered = null;
       state._restHtml = "";
+      clearTimeout(state._enterTimer);
       host.classList.remove("enter");
       host.innerHTML = '<div class="placeholder" id="placeholder">' +
         '<div class="placeholder-icon">⌁</div>' +
@@ -684,6 +680,9 @@
       host.classList.remove("enter");
       void host.offsetWidth;
       host.classList.add("enter");
+      // 入场动画只播一次：播完立刻摘掉 enter，否则每次内容更新都会重播动画造成频闪
+      clearTimeout(state._enterTimer);
+      state._enterTimer = setTimeout(function () { host.classList.remove("enter"); }, 400);
     }
 
     updateHero(dev);
