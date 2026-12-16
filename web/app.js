@@ -282,8 +282,22 @@
       if (more === state.eventsMore && sameEvents(state.events, items)) return;
       state.events = items;
       state.eventsMore = more;
+      renderStats();
       renderDetail();
+      // 弹窗开着时也同步刷新
+      var modal = $("#eventModal");
+      if (modal && !modal.classList.contains("hidden")) fillEventsModal();
     }).catch(function () {});
+  }
+
+  // 设备事件到达后尽快刷新事件列表（合并短时间内的多次通知）
+  var refreshEvtTimer = null;
+  function refreshEventsSoon() {
+    if (!state.selected) return;
+    clearTimeout(refreshEvtTimer);
+    refreshEvtTimer = setTimeout(function () {
+      if (state.selected) loadEvents(state.selected);
+    }, 300);
   }
 
   function sameEvents(a, b) {
@@ -433,9 +447,16 @@
 
   function onNotification(n) {
     if (!n || n.schema_version !== 1) return;
-    if (n.type === "device.state_changed") { if (applyDevice(n.data)) renderAll(); return; }
+    if (n.type === "device.state_changed") {
+      if (applyDevice(n.data)) renderAll();
+      if (state.selected === n.data.device_id) refreshEventsSoon();
+      return;
+    }
     if (n.type === "gateway.status_changed") { if (applyGateway(n.data)) renderAll(); return; }
-    if (n.type === "command.updated") { if (applyCommand(n.data)) renderAll(); }
+    if (n.type === "command.updated") {
+      if (applyCommand(n.data)) renderAll();
+      if (state.selected === n.data.device_id) refreshEventsSoon();
+    }
   }
 
   /* ---------------- 渲染 ---------------- */
@@ -786,17 +807,21 @@
     if (restEl && restHtml !== state._restHtml) { state._restHtml = restHtml; restEl.innerHTML = restHtml; }
   }
 
-  function openEvents() {
-    if (!state.selected) { toast("先在左侧选择一台设备"); return; }
+  function fillEventsModal() {
     var dev = findDevice(state.selected);
     $("#evTitle").textContent = "事件详情" + (dev ? " · " + dev.name : "");
     $("#evSub").textContent = state.events.length
       ? "最近 " + state.events.length + " 条" + (state.eventsMore ? "（还有更早的记录）" : "") + " · 点击任意一条展开原始报文"
       : "";
     var host = $("#evModalList");
+    // 刷新时保留已展开的条目
+    var openIds = {};
+    Array.prototype.forEach.call(host.querySelectorAll("details.ev-item[open]"), function (el) {
+      openIds[el.dataset.id] = 1;
+    });
     host.innerHTML = state.events.length
       ? state.events.map(function (e) {
-          return '<details class="ev-item">' +
+          return '<details class="ev-item" data-id="' + esc(e.event_id) + '"' + (openIds[e.event_id] ? " open" : "") + '>' +
             '<summary>' +
               '<time>' + fmtTime(e.received_at_ms) + '</time>' +
               '<span class="type">' + esc(e.type) + '</span>' +
@@ -808,6 +833,11 @@
           '</details>';
         }).join("")
       : '<div class="empty">暂无事件</div>';
+  }
+
+  function openEvents() {
+    if (!state.selected) { toast("先在左侧选择一台设备"); return; }
+    fillEventsModal();
     $("#eventModal").classList.remove("hidden");
   }
 
