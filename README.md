@@ -86,3 +86,4 @@ WS   /api/v1/ws
   - 统一 `fmtValue()` 格式化浮点读数与开关状态（`开启/关闭`），多端点 `capsText()` 聚合能力展示。
 - **验证**：`go vet ./...` 与 `go test ./...`（6/6）通过，`node --check web/app.js` 通过，已在局域网暂存环境与 TinyGate 网关 / BLE S3 / Zigbee C6 实机联调通过。
 - 修复桌面端左侧栏与右侧详情区重叠遮盖（`.side` / `.panel` / `.list` / `.item` / `.detail` 补齐 `min-width: 0` 与 `overflow: hidden` 约束）。
+- Web 控制台支持多端点执行器（如 ESP32-S3 端点 1 亮度滑块 + 端点 2 蜂鸣器独立开关同页控制）。

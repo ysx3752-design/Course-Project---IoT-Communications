@@ -522,7 +522,7 @@
     var el = $("#gwList");
     if (!state.gateways.length) { el.innerHTML = '<div class="empty">暂无网关</div>'; return; }
     var html = state.gateways.map(function (g) {
-      return '<div class="item"><div class="item-main">' +
+      return '<div class="item gw-item"><div class="item-main">' +
         '<div class="item-row"><span class="item-name"><i class="dot' + (g.online ? " on" : "") + '"></i>' + esc(g.name) + '</span></div>' +
         '<div class="item-sub"><span>' + esc(g.gateway_id) + '</span><span>固件 ' + esc(g.firmware_version || "—") + '</span></div>' +
         '<div class="item-sub"><span>心跳 ' + fmtAgo(g.last_seen_at_ms) + '</span><span>' + (g.online ? "在线" : "离线") + '</span></div>' +
@@ -531,25 +531,48 @@
     if (html !== state._gwHtml) { state._gwHtml = html; el.innerHTML = html; }
   }
 
-  function primaryProp(dev) {
+  function allWritableProps(dev) {
     var caps = dev.capabilities || {};
-    var eps = Object.keys(caps);
+    var eps = Object.keys(caps).sort();
+    var out = [];
     for (var i = 0; i < eps.length; i++) {
       var ep = eps[i];
       var props = (caps[ep] && caps[ep].properties) || {};
+      var actions = (caps[ep] && caps[ep].actions) || [];
       var names = Object.keys(props);
       for (var j = 0; j < names.length; j++) {
         var p = props[names[j]];
-        var actions = (caps[ep].actions || []);
-        if (p.writable && names[j] === "power" && p.type === "boolean" && actions.indexOf("set_power") >= 0) {
-          return { ep: ep, name: names[j], action: "set_power" };
-        }
         if (p.writable && names[j] === "brightness" && actions.indexOf("set_brightness") >= 0) {
-          return { ep: ep, name: names[j], action: "set_brightness" };
+          out.push({ ep: ep, name: names[j], action: "set_brightness" });
+        }
+        if (p.writable && names[j] === "power" && p.type === "boolean" && actions.indexOf("set_power") >= 0) {
+          out.push({ ep: ep, name: names[j], action: "set_power" });
         }
       }
     }
-    return null;
+    return out;
+  }
+
+  function primaryProp(dev) {
+    var all = allWritableProps(dev);
+    return all.length ? all[0] : null;
+  }
+
+  function secondaryControls(dev) {
+    var all = allWritableProps(dev);
+    if (all.length <= 1) return [];
+    return all.slice(1).map(function (target) {
+      var actual = dev.reported_state && dev.reported_state[target.ep]
+        ? dev.reported_state[target.ep][target.name] : false;
+      var pending = pendingOf(dev.device_id, target.ep, target.name);
+      var on = pending ? !!pending.value : !!actual;
+      var disabled = !!pending || !dev.online;
+      var label = target.name === "power" && dev.protocol === "ble" && target.ep === "2"
+        ? "蜂鸣器 · 端点 2"
+        : (propLabel(target.name) + " · 端点 " + target.ep);
+      var stateText = !dev.online ? "设备离线" : (pending ? "下发中…" : (on ? "已开启" : "已关闭"));
+      return { ep: target.ep, name: target.name, action: target.action, on: on, disabled: disabled, label: label, stateText: stateText };
+    });
   }
 
   function summary(dev) {
@@ -583,13 +606,50 @@
       var kind = kindOf(d);
       var sum = summary(d);
       var ctrl = buildControl(d);
+      var extras = secondaryControls(d);
+      if (extras.length) {
+        var rows = [];
+        if (ctrl.kind === "brightness") {
+          rows.push(
+            '<div class="item-ctrl-row"><span class="item-ctrl-label">LED 亮度</span>' +
+            '<label class="mini-brightness wide"><input type="range" min="0" max="100" step="1" value="' + esc(ctrl.value) + '" data-brightness="' + esc(d.device_id) + '"' + (ctrl.disabled ? " disabled" : "") + '><span>' + esc(ctrl.value) + '%</span></label></div>'
+          );
+        } else if (ctrl.kind === "switch") {
+          rows.push(
+            '<div class="item-ctrl-row"><span class="item-ctrl-label">' + esc(ctrl.label) + '</span>' +
+            '<button class="mini-switch' + (ctrl.on ? " on" : "") + '" data-toggle="' + esc(d.device_id) + '"' + (ctrl.disabled ? " disabled" : "") + ' title="' + esc(ctrl.stateText) + '"></button></div>'
+          );
+        }
+        extras.forEach(function (ex) {
+          var shortLabel = ex.name === "power" && d.protocol === "ble" && ex.ep === "2" ? "蜂鸣器" : propLabel(ex.name);
+          rows.push(
+            '<div class="item-ctrl-row"><span class="item-ctrl-label">' + esc(shortLabel) + '</span>' +
+            '<button class="mini-switch' + (ex.on ? " on" : "") + '" data-list-extra-toggle="' + esc(d.device_id) + '"' +
+            ' data-ep="' + esc(ex.ep) + '" data-prop="' + esc(ex.name) + '" data-action="' + esc(ex.action) + '" data-on="' + (ex.on ? "1" : "0") + '"' +
+            (ex.disabled ? " disabled" : "") + ' title="' + esc(ex.stateText) + '" aria-label="切换 ' + esc(shortLabel) + '"></button></div>'
+          );
+        });
+        return '<div class="item dev-item has-multi' + (state.selected === d.device_id ? " active" : "") +
+            (d.online ? "" : " offline") + '" data-dev="' + esc(d.device_id) + '">' +
+          '<div class="item-head">' +
+            '<span class="dev-icon ' + kind.key + '">' + iconOf(kind) + '</span>' +
+            '<div class="item-main">' +
+              '<div class="item-row"><span class="item-name"><i class="dot' + (d.online ? " on" : "") + '"></i>' + esc(d.name) + '</span>' +
+              '<span class="tag ' + esc(d.protocol) + '">' + esc(protoLabel(d.protocol)) + '</span></div>' +
+              '<div class="item-sub"><span>' + esc(kind.label + (sum ? " · " + sum : "")) + '</span>' +
+              '<span>' + (d.online ? fmtAgo(d.last_seen_at_ms) : "离线") + '</span></div>' +
+            '</div>' +
+          '</div>' +
+          '<div class="item-controls">' + rows.join("") + '</div>' +
+          '</div>';
+      }
       var sw = ctrl.kind === "switch"
         ? '<button class="mini-switch' + (ctrl.on ? " on" : "") + '" data-toggle="' + esc(d.device_id) + '"' +
           (ctrl.disabled ? " disabled" : "") + ' title="' + esc(ctrl.stateText) + '" aria-label="切换 ' + esc(d.name) + ' 开关"></button>'
         : (ctrl.kind === "brightness"
           ? '<label class="mini-brightness"><input type="range" min="0" max="100" step="1" value="' + esc(ctrl.value) + '" data-brightness="' + esc(d.device_id) + '"' + (ctrl.disabled ? " disabled" : "") + '><span>' + esc(ctrl.value) + '%</span></label>'
           : "");
-      return '<div class="item' + (state.selected === d.device_id ? " active" : "") +
+      return '<div class="item dev-item' + (state.selected === d.device_id ? " active" : "") +
           (d.online ? "" : " offline") + '" data-dev="' + esc(d.device_id) + '">' +
         '<span class="dev-icon ' + kind.key + '">' + iconOf(kind) + '</span>' +
         '<div class="item-main">' +
@@ -722,6 +782,18 @@
       });
 
       // 事件委托：开关重建后仍然有效
+      $("#detailRest").addEventListener("click", function (e) {
+        var btn = e.target.closest("[data-extra-toggle]");
+        if (!btn || btn.disabled) return;
+        var d = findDevice(state.selected);
+        if (!d || !d.online) return;
+        var ep = btn.getAttribute("data-extra-toggle");
+        var prop = btn.getAttribute("data-extra-prop");
+        var action = btn.getAttribute("data-extra-action");
+        var curOn = btn.getAttribute("data-extra-on") === "1";
+        sendCommand(d.device_id, ep, prop, action, !curOn);
+      });
+
       $("#heroControl").addEventListener("click", function (e) {
         if (!e.target.closest("#btnSwitch")) return;
         var d = findDevice(state.selected);
@@ -872,7 +944,23 @@
         '</div>';
     }).join("");
 
+    var extras = secondaryControls(dev);
+    var extraCard = extras.length
+      ? '<section class="card"><h3>扩展控制 <span class="hint">多端点独立执行器</span></h3>' +
+        extras.map(function (c) {
+          return '<div class="extra-ctrl">' +
+            '<div class="control-text"><span class="control-label">' + esc(c.label) + '</span>' +
+            '<span class="control-state' + (c.on ? " on" : "") + '">' + esc(c.stateText) + '</span></div>' +
+            '<button class="switch' + (c.on ? " on" : "") + '" data-extra-toggle="' + esc(c.ep) + '"' +
+            ' data-extra-prop="' + esc(c.name) + '" data-extra-action="' + esc(c.action) + '"' +
+            ' data-extra-on="' + (c.on ? "1" : "0") + '"' +
+            (c.disabled ? " disabled" : "") + ' aria-label="切换 ' + esc(c.label) + '"></button>' +
+          '</div>';
+        }).join("") + '</section>'
+      : "";
+
     var restHtml =
+      extraCard +
       '<section class="card"><h3>设备信息 <span class="hint">来自 capabilities 声明</span></h3>' +
         '<div class="info">' + infoHtml + '</div></section>' +
       '<section class="card"><h3>实际状态 <span class="hint">设备反馈值</span></h3>' +
@@ -950,7 +1038,21 @@
   /* ---------------- 事件绑定 ---------------- */
 
   $("#devList").addEventListener("click", function (e) {
-    if (e.target.closest("[data-brightness]")) { e.stopPropagation(); return; }
+    if (e.target.closest("[data-brightness]") || e.target.closest(".mini-brightness")) { e.stopPropagation(); return; }
+    var exBtn = e.target.closest("[data-list-extra-toggle]");
+    if (exBtn) {
+      e.stopPropagation();
+      if (exBtn.disabled) return;
+      var d = findDevice(exBtn.getAttribute("data-list-extra-toggle"));
+      if (!d || !d.online) return;
+      var ep = exBtn.getAttribute("data-ep");
+      var prop = exBtn.getAttribute("data-prop");
+      var action = exBtn.getAttribute("data-action");
+      var curOn = exBtn.getAttribute("data-on") === "1";
+      sendCommand(d.device_id, ep, prop, action, !curOn);
+      return;
+    }
+    if (e.target.closest(".item-controls")) { e.stopPropagation(); return; }
     var sw = e.target.closest("[data-toggle]");
     if (sw) {
       e.stopPropagation();
