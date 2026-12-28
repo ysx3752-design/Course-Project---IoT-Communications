@@ -7,7 +7,7 @@
 | 目录 | 说明 |
 |---|---|
 | `backend/` | Go 服务：RESTful API、MQTT 接入、WebSocket 广播、静态资源托管 |
-| `web/` | 网页控制台，原生 HTML/CSS/JS，无构建步骤 |
+| `web/` | 网页控制台，原生 HTML/CSS/JS，无构建步骤；顶部「规则编排」提供类 Scratch 积木拖拽规则编辑器 |
 | `miniprogram/` | 微信小程序，原生架构，开发者工具直接打开 |
 | `deploy/cloudrun/` | 云托管反向代理容器（Dockerfile + nginx 配置） |
 | `design/` | 小程序图标，SVG 源文件与多尺寸导出 |
@@ -65,6 +65,10 @@ go run ./backend
 
 ```
 GET  /api/v1/gateways
+GET  /api/v1/gateways/{gateway_id}
+GET  /api/v1/gateways/{gateway_id}/rules
+POST /api/v1/gateways/{gateway_id}/rules
+POST /api/v1/rules/compile
 GET  /api/v1/devices
 GET  /api/v1/devices/{id}
 GET  /api/v1/devices/{id}/events
@@ -87,3 +91,19 @@ WS   /api/v1/ws
 - **验证**：`go vet ./...` 与 `go test ./...`（6/6）通过，`node --check web/app.js` 通过，已在局域网暂存环境与 TinyGate 网关 / BLE S3 / Zigbee C6 实机联调通过。
 - 修复桌面端左侧栏与右侧详情区重叠遮盖（`.side` / `.panel` / `.list` / `.item` / `.detail` 补齐 `min-width: 0` 与 `overflow: hidden` 约束）。
 - Web 控制台支持多端点执行器（如 ESP32-S3 端点 1 亮度滑块 + 端点 2 蜂鸣器独立开关同页控制）。
+
+## 云控规则（`.tgs` → `.tgc` 下发）
+
+规则源码是 `tgscript-v1` 文本（`.tgs`），由 `backend/rules` 编译器编译为 `.tgc` 二进制产物后，
+通过 MQTT `tinygate/v1/gateways/{gateway_id}/rules`（`format: "tgc-v1"`，`content` 为 base64）
+下发给网关；网关回 `/rules_result`，服务端订阅并记录最近回执。
+
+- 命令行编译：`cd backend && go run ./cmd/rulec ../../rules.tgs ../../rules.tgc`
+  （`-b64` 同时打印便于调试的 base64 payload）
+- `POST /api/v1/rules/compile`：请求 `{"source":"<tgs>"}`，返回 `tgc_base64`、`tgc_size` 与规则摘要
+- `POST /api/v1/gateways/{gateway_id}/rules`：请求 `{"source":"<tgs>","ruleset_id":"..."}`（`ruleset_id` 可省略），编译并下发
+- `GET /api/v1/gateways/{gateway_id}/rules`：查看最近一次网关 `rules_result`
+- 网页控制台顶部切到「规则编排」：左侧积木箱拖拽（或点击）“条件比较 / 并且 / 或者 / 不是”拼装规则，支持多规则、设备/端点/属性/操作符/阈值下拉、执行动作、迟滞、冷却；右下实时预览 `tgscript-v1`，点击「校验编译」查看服务端编译结果，「下发到网关」后轮询 `/rules_result` 显示 `applied/rejected`
+- 编辑器会把草稿保存在浏览器 `localStorage`，并提供「载入示例」
+- 语法、`.tgc` 格式与限制见 `../TinyGate/docs/rules-script.md`
+- 测试：`go test ./...`（含编译器、`.tgc` 编解码/损坏拒绝、与网关 Rust fixture 的字节一致性、编译 API）

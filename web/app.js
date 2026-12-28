@@ -208,6 +208,17 @@
       return request("/devices/" + encodeURIComponent(id) + "/commands", {
         method: "POST", body: body, idempotencyKey: key
       });
+    },
+    rulesCompile: function (body) {
+      return request("/rules/compile", { method: "POST", body: body });
+    },
+    publishRules: function (gatewayId, body) {
+      return request("/gateways/" + encodeURIComponent(gatewayId) + "/rules", {
+        method: "POST", body: body
+      });
+    },
+    rulesResult: function (gatewayId) {
+      return request("/gateways/" + encodeURIComponent(gatewayId) + "/rules");
     }
   };
 
@@ -488,6 +499,9 @@
     renderGateways();
     renderDevices();
     renderDetail();
+    if (window.RulesEditor && window.RulesEditor.onData) {
+      window.RulesEditor.onData(state);
+    }
   }
 
   function renderWs() {
@@ -1156,6 +1170,15 @@
   });
 
   /* ---------------- 启动 ---------------- */
+
+  // 规则编排页面复用的最小接口面
+  window.TG = {
+    api: api,
+    state: state,
+    esc: esc,
+    toast: toast,
+    propLabel: propLabel
+  };
 
   detect().then(function () {
     renderAll();

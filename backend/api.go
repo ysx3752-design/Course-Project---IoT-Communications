@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"tinygate/rules"
 )
 
 type API struct {
@@ -180,6 +182,9 @@ func (a *API) Routes() http.Handler {
 	mux.HandleFunc("POST /api/v1/devices/{device_id}/commands", a.createCommand)
 	mux.HandleFunc("GET /api/v1/devices/{device_id}/events", a.listEvents)
 	mux.HandleFunc("GET /api/v1/commands/{command_id}", a.getCommand)
+	mux.HandleFunc("POST /api/v1/rules/compile", a.compileRules)
+	mux.HandleFunc("POST /api/v1/gateways/{gateway_id}/rules", a.publishRules)
+	mux.HandleFunc("GET /api/v1/gateways/{gateway_id}/rules", a.getRulesResult)
 	mux.HandleFunc("GET /api/v1/ws", a.hub.Handle)
 
 	// 同一个端口顺带托管前端静态文件，省掉一次反向代理
@@ -478,6 +483,134 @@ func (a *API) getCommand(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeData(w, 200, cmd)
+}
+
+// ---------- 云控规则（tgs -> tgc，MQTT /rules 下发） ----------
+
+type compileRulesReq struct {
+	Source string `json:"source"`
+}
+
+type publishRulesReq struct {
+	Source    string `json:"source"`
+	RulesetID string `json:"ruleset_id,omitempty"`
+}
+
+func ruleSummary(rs *rules.RuleSet) []map[string]any {
+	out := make([]map[string]any, 0, len(rs.Rules))
+	for _, rule := range rs.Rules {
+		action := "unknown"
+		switch rule.Action.Kind {
+		case rules.ActionSetPower:
+			action = "set_power"
+		case rules.ActionSetBrightness:
+			action = "set_brightness"
+		}
+		out = append(out, map[string]any{
+			"id":              rule.ID,
+			"enabled":         rule.Enabled,
+			"expression":      rule.Expression,
+			"cooldown_s":      rule.CooldownS,
+			"action":          action,
+			"action_device":   rule.Action.Device.String(),
+			"action_endpoint": rule.Action.Endpoint,
+		})
+	}
+	return out
+}
+
+func (a *API) compileRules(w http.ResponseWriter, r *http.Request) {
+	var req compileRulesReq
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
+		writeErr(w, 400, "INVALID_ARGUMENT", "请求体不是合法 JSON（需要 source 字段）")
+		return
+	}
+	if strings.TrimSpace(req.Source) == "" {
+		writeErr(w, 400, "INVALID_ARGUMENT", "source 不能为空")
+		return
+	}
+	rs, err := rules.Compile(req.Source)
+	if err != nil {
+		writeErr(w, 400, "INVALID_RULES", err.Error())
+		return
+	}
+	tgc, err := rules.EncodeTGC(rs)
+	if err != nil {
+		writeErr(w, 400, "INVALID_RULES", err.Error())
+		return
+	}
+	writeData(w, 200, map[string]any{
+		"format":     "tgc-v1",
+		"rule_count": len(rs.Rules),
+		"tgc_size":   len(tgc),
+		"tgc_base64": rules.Base64Encode(tgc),
+		"rules":      ruleSummary(rs),
+	})
+}
+
+func (a *API) publishRules(w http.ResponseWriter, r *http.Request) {
+	gatewayID := r.PathValue("gateway_id")
+	if _, err := a.store.GetGateway(gatewayID); errors.Is(err, errNotFound) {
+		writeErr(w, 404, "NOT_FOUND", "网关不存在")
+		return
+	} else if err != nil {
+		writeErr(w, 500, "INTERNAL_ERROR", err.Error())
+		return
+	}
+	var req publishRulesReq
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
+		writeErr(w, 400, "INVALID_ARGUMENT", "请求体不是合法 JSON（需要 source 字段）")
+		return
+	}
+	if strings.TrimSpace(req.Source) == "" {
+		writeErr(w, 400, "INVALID_ARGUMENT", "source 不能为空")
+		return
+	}
+	rs, err := rules.Compile(req.Source)
+	if err != nil {
+		writeErr(w, 400, "INVALID_RULES", err.Error())
+		return
+	}
+	tgc, err := rules.EncodeTGC(rs)
+	if err != nil {
+		writeErr(w, 400, "INVALID_RULES", err.Error())
+		return
+	}
+	if len(tgc) > rules.MaxRemoteTGCBytes {
+		writeErr(w, 413, "PAYLOAD_TOO_LARGE", fmt.Sprintf("编译后的 tgc 为 %d 字节，超过远程下发上限 %d 字节", len(tgc), rules.MaxRemoteTGCBytes))
+		return
+	}
+	rulesetID := strings.TrimSpace(req.RulesetID)
+	if rulesetID == "" {
+		rulesetID = randID("rules_")
+	}
+	if len(rulesetID) > 128 {
+		writeErr(w, 400, "INVALID_ARGUMENT", "ruleset_id 最长 128 字符")
+		return
+	}
+	revision := nowMs()
+	if err := a.mq.PublishRules(gatewayID, rulesetID, revision, tgc); err != nil {
+		writeErr(w, 503, "UNAVAILABLE", "规则下发失败: "+err.Error())
+		return
+	}
+	writeData(w, 202, map[string]any{
+		"status":     "published",
+		"gateway_id": gatewayID,
+		"ruleset_id": rulesetID,
+		"revision":   revision,
+		"format":     "tgc-v1",
+		"rule_count": len(rs.Rules),
+		"tgc_size":   len(tgc),
+	})
+}
+
+func (a *API) getRulesResult(w http.ResponseWriter, r *http.Request) {
+	gatewayID := r.PathValue("gateway_id")
+	if res, ok := a.mq.RulesResult(gatewayID); ok {
+		writeData(w, 200, map[string]any{"gateway_id": gatewayID, "result": res})
+		return
+	}
+	writeData(w, 200, map[string]any{"gateway_id": gatewayID, "result": nil})
 }
 
 // ---------- 事件 ----------

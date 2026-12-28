@@ -8,20 +8,25 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"sync"
 	"time"
 
 	mqtt "github.com/eclipse/paho.mqtt.golang"
+
+	"tinygate/rules"
 )
 
 // 契约见 contracts/mqtt.md：
-// 前缀 tinygate/v1/gateways/{gateway_id}，四个后缀，QoS 1。
+// 前缀 tinygate/v1/gateways/{gateway_id}，六个后缀，QoS 1。
 const (
-	topicRoot      = "tinygate/v1/gateways"
-	suffixEvents   = "events"
-	suffixStatus   = "status"
-	suffixCommands = "commands"
-	suffixResults  = "command_results"
-	maxPayloadSize = 8192 // 契约建议单条 JSON 上限
+	topicRoot         = "tinygate/v1/gateways"
+	suffixEvents      = "events"
+	suffixStatus      = "status"
+	suffixCommands    = "commands"
+	suffixResults     = "command_results"
+	suffixRules       = "rules"
+	suffixRulesResult = "rules_result"
+	maxPayloadSize    = 8192 // 契约建议单条 JSON 上限
 )
 
 type MQTT struct {
@@ -29,11 +34,19 @@ type MQTT struct {
 	store *Store
 	hub   *Hub
 	cli   mqtt.Client
+
+	rulesMu      sync.RWMutex
+	rulesResults map[string]RulesResult
 }
 
 // NewMQTT 创建 MQTT 客户端包装（此时尚未连接，调用 Start 后生效）。
 func NewMQTT(cfg Config, store *Store, hub *Hub) *MQTT {
-	return &MQTT{cfg: cfg, store: store, hub: hub}
+	return &MQTT{
+		cfg:          cfg,
+		store:        store,
+		hub:          hub,
+		rulesResults: make(map[string]RulesResult),
+	}
 }
 
 // Start 连接 broker 并订阅 events / status / command_results（QoS 1），断线自动重连。
@@ -56,9 +69,10 @@ func (m *MQTT) Start() {
 	opts.SetOnConnectHandler(func(c mqtt.Client) {
 		log.Printf("mqtt 已连接 %s", m.cfg.MQTTBroker)
 		topics := map[string]byte{
-			topicRoot + "/+/" + suffixEvents:  1,
-			topicRoot + "/+/" + suffixStatus:  1,
-			topicRoot + "/+/" + suffixResults: 1,
+			topicRoot + "/+/" + suffixEvents:      1,
+			topicRoot + "/+/" + suffixStatus:      1,
+			topicRoot + "/+/" + suffixResults:     1,
+			topicRoot + "/+/" + suffixRulesResult: 1,
 		}
 		tok := c.SubscribeMultiple(topics, m.onMessage)
 		go func() {
@@ -66,7 +80,7 @@ func (m *MQTT) Start() {
 			if err := tok.Error(); err != nil {
 				log.Printf("mqtt 订阅失败: %v", err)
 			} else {
-				log.Printf("mqtt 订阅完成：events / status / command_results")
+				log.Printf("mqtt 订阅完成：events / status / command_results / rules_result")
 			}
 		}()
 	})
@@ -112,6 +126,8 @@ func (m *MQTT) onMessage(_ mqtt.Client, msg mqtt.Message) {
 		m.handleStatus(gwID, msg.Payload())
 	case suffixResults:
 		m.handleResult(gwID, msg.Payload())
+	case suffixRulesResult:
+		m.handleRulesResult(gwID, msg.Payload())
 	}
 }
 
@@ -200,4 +216,71 @@ func (m *MQTT) PublishCommand(gc GatewayCommand) error {
 		return errors.New("publish timeout")
 	}
 	return tok.Error()
+}
+
+// PublishRules 将服务端编译好的 .tgc 以 tgc-v1 基线下发到 /rules，不使用 retained。
+func (m *MQTT) PublishRules(gatewayID, rulesetID string, revision int64, tgc []byte) error {
+	if !m.Connected() {
+		return errors.New("mqtt not connected")
+	}
+	if len(tgc) == 0 || len(tgc) > rules.MaxRemoteTGCBytes {
+		return fmt.Errorf("tgc payload must be 1..=%d bytes", rules.MaxRemoteTGCBytes)
+	}
+	update := RulesUpdate{
+		SchemaVersion: 1,
+		GatewayID:     gatewayID,
+		RulesetID:     rulesetID,
+		Revision:      revision,
+		Format:        "tgc-v1",
+		Content:       rules.Base64Encode(tgc),
+	}
+	raw, err := json.Marshal(update)
+	if err != nil {
+		return err
+	}
+	if len(raw) > maxPayloadSize {
+		return fmt.Errorf("rules MQTT payload %d exceeds %d bytes", len(raw), maxPayloadSize)
+	}
+	topic := fmt.Sprintf("%s/%s/%s", topicRoot, gatewayID, suffixRules)
+	tok := m.cli.Publish(topic, 1, false, raw)
+	if !tok.WaitTimeout(3 * time.Second) {
+		return errors.New("publish timeout")
+	}
+	return tok.Error()
+}
+
+func (m *MQTT) handleRulesResult(gwID string, payload []byte) {
+	var res RulesResult
+	if err := json.Unmarshal(payload, &res); err != nil {
+		log.Printf("rules_result 解析失败: %v", err)
+		return
+	}
+	if res.GatewayID != gwID {
+		log.Printf("rules_result 归属不一致 topic=%s payload=%s", gwID, res.GatewayID)
+		return
+	}
+	if res.SchemaVersion != 1 {
+		log.Printf("rules_result 版本不支持: %d", res.SchemaVersion)
+		return
+	}
+	m.rulesMu.Lock()
+	m.rulesResults[gwID] = res
+	m.rulesMu.Unlock()
+	if res.Status == "applied" {
+		log.Printf("规则已生效 gateway=%s ruleset=%s rev=%d rules=%d", gwID, res.RulesetID, res.Revision, res.RuleCount)
+	} else {
+		msg := ""
+		if res.Error != nil {
+			msg = res.Error.Code + ": " + res.Error.Message
+		}
+		log.Printf("规则被拒绝 gateway=%s ruleset=%s rev=%d: %s", gwID, res.RulesetID, res.Revision, msg)
+	}
+}
+
+// RulesResult 返回最近一次从网关收到的规则下发回执。
+func (m *MQTT) RulesResult(gatewayID string) (RulesResult, bool) {
+	m.rulesMu.RLock()
+	defer m.rulesMu.RUnlock()
+	res, ok := m.rulesResults[gatewayID]
+	return res, ok
 }

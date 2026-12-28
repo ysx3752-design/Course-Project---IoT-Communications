@@ -157,3 +157,27 @@ type ServerFrame struct {
 	GatewayIDs    []string `json:"gateway_ids,omitempty"`
 	Code          string   `json:"code,omitempty"`
 }
+
+// ---------- 云控规则（tgc-v1） ----------
+
+// RulesUpdate 是下发到网关 /rules 主题的 MQTT 载荷；content 为 .tgc 二进制的 base64。
+type RulesUpdate struct {
+	SchemaVersion int    `json:"schema_version"`
+	GatewayID     string `json:"gateway_id"`
+	RulesetID     string `json:"ruleset_id"`
+	Revision      int64  `json:"revision"`
+	Format        string `json:"format"`
+	Content       string `json:"content"`
+}
+
+// RulesResult 是网关 /rules_result 主题的回执。
+type RulesResult struct {
+	SchemaVersion int        `json:"schema_version"`
+	GatewayID     string     `json:"gateway_id"`
+	RulesetID     string     `json:"ruleset_id"`
+	Revision      int64      `json:"revision"`
+	Status        string     `json:"status"`
+	Persisted     bool       `json:"persisted"`
+	RuleCount     int        `json:"rule_count"`
+	Error         *ErrorBody `json:"error"`
+}
